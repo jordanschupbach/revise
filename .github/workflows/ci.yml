@@ -1,0 +1,50 @@
+# Every system builds and tests without Nix; one more job uses the flake, which
+# has the tools for the cross targets.
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: make CC=cc
+      - run: make CC=cc test-run test-driver test-api test-link test-bootstrap
+      - run: make CC=cc check-warnings
+        if: runner.os == 'Linux'
+      - name: real projects
+        run: |
+          sh tests/projects.sh fetch build/projects
+          make CC=cc test-projects
+      - name: size
+        run: |
+          echo "lines: $(cat src/*.[ch] src/*/*.c | wc -l)" >> "$GITHUB_STEP_SUMMARY"
+          cc -O2 src/rcc.c -o build/rcc-size && strip build/rcc-size
+          echo "stripped: $(wc -c < build/rcc-size) bytes" >> "$GITHUB_STEP_SUMMARY"
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+      - name: build and test
+        shell: msys2 {0}
+        run: |
+          export RCC_INCLUDE_PATH="$(cygpath -w /mingw64/include)"
+          export RCC_LIBRARY_PATH="$(cygpath -w /mingw64/lib);$(cygpath -w "$(dirname "$(gcc -print-libgcc-file-name)")")"
+          cmd //c "build.bat gcc test"
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build
+      - run: nix develop --command make test check-warnings check-sanitize
+      - run: nix develop --command make fuzz
