@@ -6,7 +6,8 @@
      -norun       skip the run-from-memory variant
      -v           name each test
    Each program is built at -O0, -O1 and -O2 and must exit with status 0; it is
-   also run from memory. A comment can change that:
+   also run from memory. If there is a TEST.out next to TEST.c or TEST.cpp, the
+   program must print exactly that. A comment can change that:
      "error: TEXT"     compiling must fail with a message containing TEXT
      "warning: TEXT"   compiling must succeed with such a warning
      "skip-run"        do not run from memory
@@ -49,6 +50,27 @@ static int run(void) {
     return system(cmd);
 }
 
+/* Whether the program printed what file.out holds, if there is one. */
+static int matches(const char *file) {
+    static char want[65536];
+    size_t n;
+    FILE *f;
+    char *dot;
+    snprintf(cmd, sizeof cmd - 8, "%s", file);
+    dot = strrchr(cmd, '.');
+    strcpy(dot ? dot : cmd + strlen(cmd), ".out");
+    f = fopen(cmd, "rb");
+    if (!f) return 1;
+    n = fread(want, 1, sizeof want - 1, f);
+    fclose(f);
+    want[n] = 0;
+    snprintf(cmd, sizeof cmd, "%s/test.log", tmp);
+    slurp(cmd);
+    for (dot = strchr(text, '\r'); dot; dot = strchr(dot, '\r')) memmove(dot, dot + 1, strlen(dot)); /* Windows */
+    snprintf(cmd, sizeof cmd, "wrong output");
+    return !strcmp(text, want);
+}
+
 static void result(int ok, const char *file, const char *how) {
     if (ok) { passes++; if (verbose) printf("ok    %s %s\n", file, how); return; }
     fails++;
@@ -76,7 +98,7 @@ static void test(const char *file) {
     i = directive("skip-run", want, sizeof want);
     if (!norun && !i) {
         snprintf(cmd, sizeof cmd, "%s %s %s -run %s > %s/test.log 2>&1", rcc, flags, extra, file, tmp);
-        result(!run(), file, "-run");
+        result(!run() && matches(file), file, "-run");
     }
     for (i = 0; i < 3; i++) {
         snprintf(cmd, sizeof cmd, "%s -w %s %s %s %s -o %s/test.exe > %s/test.log 2>&1", rcc, flags, extra, opts[i], file, tmp, tmp);
@@ -87,7 +109,7 @@ static void test(const char *file) {
             snprintf(cmd, sizeof cmd, "%s/test.exe > %s/test.log 2>&1", tmp, tmp);
             for (p = cmd; *p && *p != '>'; p++) if (*p == '/' && RAND_MAX == 32767) *p = '\\'; /* cmd.exe */
         }
-        result(!run(), file, opts[i]);
+        result(!run() && matches(file), file, opts[i]);
     }
 }
 

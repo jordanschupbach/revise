@@ -60,7 +60,7 @@ static void RCC_loadfile(RCC_State *S, const char *path) {
     } else if (n > 18 && !memcmp(d, "\177ELF", 4) && RCC_rd(d + 16, 2) == 3) RCC_loadso(S, path, d, n);
     else if (n > 64 && S->os == RCC_WINDOWS && d[0] == 'M' && d[1] == 'Z') RCC_loaddll(S, path, d);
     else if (n > 64 && S->os == RCC_MACOS && (!memcmp(d, "---", 3) || RCC_rd(d + 12, 4) == 6)) RCC_loaddylib(S, path, d);
-    else if (n && d[0] == '/' && d[1] == '*') RCC_loadscript(S, path, d);
+    else if (n > 5 && ((d[0] == '/' && d[1] == '*') || !memcmp(d, "INPUT", 5) || !memcmp(d, "GROUP", 5))) RCC_loadscript(S, path, d);
     else RCC_loadobj(S, path, d, n);
 }
 

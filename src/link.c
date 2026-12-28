@@ -199,7 +199,7 @@ static void RCC_scanrels(RCC_State *S, int copies) {
                     else RCC_addrel(S, S->gotsec, (uint64_t)(y->tpgot - 1) * 8, RCC_R_TPOFF64, sym, 0);
                 }
                 break;
-            case RCC_R_PLT32: case RCC_R_CALL26:
+            case RCC_R_PLT32: case RCC_R_CALL26: case RCC_R_IMGREL:
                 if (dyn || ifn) RCC_needplt(S, sym);
                 break;
             case RCC_R_ABS64:

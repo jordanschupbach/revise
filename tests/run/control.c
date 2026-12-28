@@ -52,5 +52,6 @@ int main(void) {
 again: if (n < 3) { n++; goto again; } CHECK(n == 3);
     { int k = ({ int t = 5; for (i = 0; i < 3; i++) t += i; t; }); CHECK(k == 8); }
     for (int q = 0, r = 10; q < r; q++, r--) n = q; CHECK(n == 4);
+    { static void *const tab[] = {&&l1, &&l2, &&l3}; int s = 0, k = 0; l1: s += 1; if (++k > 5) goto fin; goto *tab[k % 3]; l2: s += 10; if (++k > 5) goto fin; goto *tab[k % 3]; l3: s += 100; if (++k > 5) goto fin; goto *tab[k % 3]; fin: CHECK(s == 222); }
     DONE();
 }

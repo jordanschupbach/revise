@@ -128,13 +128,14 @@ static int RCC_ldconst(RCC_State *S, long double f) {
 static int RCC_viagot(RCC_State *S, int sym) {
     RCC_LSym *y = &S->lsym[sym];
     if (y->bind == RCC_LOCAL || y->hidden) return 0;
-    if (S->os == RCC_WINDOWS) return 0;
+    if (S->os == RCC_WINDOWS) return RCC_EXT_CELL(y);
     if (S->pic) return 1;
     if (y->sec != RCC_SEC_UNDEF) return 0;
     /* a position-independent program cannot take the address of a function in
-       a shared library directly; macOS has no copy relocations for data either */
-    return y->bind == RCC_WEAK || S->gotdata || (y->type == RCC_ST_FUNC && !(y->decl && y->decl->defined & 1)) ||
-           (S->os == RCC_MACOS && !(y->decl && (y->decl->defined & 1 || y->decl->tentative)));
+       a shared library directly; the same goes for data on macOS and, for other
+       linkers, on arm64: they allow no copy of it there */
+    return y->bind == RCC_WEAK || S->gotdata || (y->type == RCC_ST_FUNC && !(y->decl && y->decl->defined & 1 && !y->decl->gnu_inline)) ||
+           ((S->os == RCC_MACOS || S->arch == RCC_ARM64) && !(y->decl && ((y->decl->defined & 1 && !y->decl->gnu_inline) || y->decl->tentative)));
 }
 
 /* ---- parallel moves ---- */
@@ -329,7 +330,8 @@ static void RCC_emitfunc(RCC_State *S, RCC_Decl *d, RCC_Func *f) {
     d->used = 1;
     sym = RCC_link(S, d);
     S->nland = S->nfix = S->nfree = S->ndead = S->frame = S->ldtmp = S->regsave = S->framesize = 0;
-    S->busy = S->usedcallee = 0;
+    S->busy = 0;
+    S->usedcallee = RCC_EXT_SAVES(d);
     if (f->nins > S->cloc) { free(S->loc); S->cloc = f->nins + f->nins / 2; S->loc = RCC_xrealloc(S, NULL, (size_t)S->cloc * sizeof *S->loc); }
     for (v = 0; v < f->nins; v++) {
         S->loc[v] = RCC_NOLOC;
@@ -379,7 +381,10 @@ static void RCC_emitfunc(RCC_State *S, RCC_Decl *d, RCC_Func *f) {
                 continue;
             }
             RCC_room(S, 512);
+            k = RCC_here(S);
             S->A->ins(S, v, next);
+            (void)k;
+            RCC_EXT_EMITTED(S, f->ins[v].op, f->blk[b], k)
         }
     }
     RCC_room(S, 512);

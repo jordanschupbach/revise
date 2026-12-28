@@ -130,10 +130,10 @@ static RCC_Field *RCC_member(RCC_Rec *r, const RCC_Sym *name, int64_t *off) {
 static void RCC_layout(RCC_State *S, RCC_Type *t, int packed, int align) {
     RCC_Rec *r = t->rec;
     RCC_Field *f;
-    int64_t off = 0, max = 0;   /* bytes */
+    int64_t off = r->size, max = off; /* bytes; a class in C++ starts with its bases */
     int64_t bit = 0;            /* bit position, for bit-fields */
     int msunit = 0, isun = t->kind == RCC_UNION;
-    r->align = 1;
+    if (!r->align) r->align = 1;
     for (f = r->fields; f; f = f->next) {
         int64_t sz = RCC_sizeof(S, f->ty);
         int al = RCC_alignof(S, f->ty);
@@ -171,7 +171,9 @@ static void RCC_layout(RCC_State *S, RCC_Type *t, int packed, int align) {
         } else {
             if (bit && !S->ms_bitfields) { off++; bit = 0; }
             if (S->ms_bitfields) { bit = 0; msunit = 0; }
+            RCC_EXT_OVERLAP(S, t, f, off, sz)
             off = RCC_ALIGN(off, (int64_t)al);
+            off = RCC_EXT_PLACE(S, t, f, off, al);
             f->off = off;
             off += sz;
         }
@@ -179,6 +181,7 @@ static void RCC_layout(RCC_State *S, RCC_Type *t, int packed, int align) {
         if (off + (bit && !S->ms_bitfields) > max) max = off + (bit && !S->ms_bitfields);
     }
     if (align > r->align) r->align = align;
+    RCC_EXT_LAID(S, t, max)
     r->size = RCC_ALIGN(max, (int64_t)r->align);
     r->complete = 1;
 }
@@ -276,6 +279,7 @@ static void RCC_pass(RCC_State *S, const RCC_Type *t, int dots, RCC_PassState *s
     int mt = rec ? 0 : RCC_memty(S, t);
     memset(p, 0, sizeof *p);
     p->stack = -1;
+    if (rec && t->rec->byref) { p->ref = 1; rec = 0; mt = RCC_I64; sz = al = 8; dots = 0; }
     if (S->arch == RCC_X64 && S->os == RCC_WINDOWS) {
         int pos = s->gp++;
         if ((rec && sz != 1 && sz != 2 && sz != 4 && sz != 8) || mt == RCC_LD) { p->ref = 1; mt = RCC_I64; }
@@ -296,7 +300,7 @@ static void RCC_pass(RCC_State *S, const RCC_Type *t, int dots, RCC_PassState *s
             if (!sz) return;
             for (i = 0; i * 8 < sz && sz <= 16; i++) {
                 c[i] = RCC_sysv_class(S, t, 0, i * 8);
-                if (c[i] == 1) f++; else g++;
+                if (c[i] == 1) f++; else if (c[i]) g++; /* nothing but padding takes no register */
             }
             if (sz > 16 || c[0] == 3 || c[1] == 3 || s->gp + g > 6 || s->fp + f > 8) {
                 RCC_onstack(s, p, RCC_ALIGN(sz, (int64_t)8), al > 8 ? al : 8);
@@ -305,7 +309,7 @@ static void RCC_pass(RCC_State *S, const RCC_Type *t, int dots, RCC_PassState *s
             for (i = 0; i * 8 < sz; i++) {
                 k = sz - i * 8 > 4 ? 1 : 0;
                 if (c[i] == 1) RCC_piece(p, 32 + s->fp++, k ? RCC_F64 : RCC_F32, i * 8);
-                else RCC_piece(p, sysv[s->gp++], RCC_I64, i * 8);
+                else if (c[i]) RCC_piece(p, sysv[s->gp++], RCC_I64, i * 8);
             }
             return;
         }
@@ -337,8 +341,8 @@ static void RCC_pass(RCC_State *S, const RCC_Type *t, int dots, RCC_PassState *s
             sz = al = 8;
         } else {
             n = (int)(sz + 7) / 8;
-            if (!n) return;
-            if (al == 16) s->gp = RCC_ALIGN(s->gp, 2);
+            if (!n || (S->os == RCC_MACOS && !RCC_sysv_class(S, t, 0, 0) && !RCC_sysv_class(S, t, 0, 8))) return;
+            if (al == 16 && S->os != RCC_MACOS) s->gp = RCC_ALIGN(s->gp, 2);
             if (s->gp + n <= 8) { for (i = 0; i < n; i++) RCC_piece(p, s->gp++, RCC_I64, i * 8); return; }
             s->gp = 8;
         }
@@ -370,6 +374,7 @@ static void RCC_passret(RCC_State *S, const RCC_Type *t, RCC_Pass *p) {
         RCC_piece(p, RCC_isfp(mt) ? 32 : 0, mt, 0);
         return;
     }
+    if (t->rec->byref) { memset(p, 0, sizeof *p); p->stack = -1; p->ref = 1; return; }
     mt = 0;
     if (x64 && S->os != RCC_WINDOWS && RCC_hfa(S, t, &mt) == 1 && mt == RCC_LD) { /* only a long double inside */
         memset(p, 0, sizeof *p);

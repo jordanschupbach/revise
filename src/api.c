@@ -15,6 +15,7 @@ void RCC_delete(RCC_State *S) {
     RCC_Decl *d;
     if (!S) return;
     RCC_unload(S);
+    RCC_EXT_FREE(S);
     for (i = 0; i < S->nfilev; i++) free(S->filetab[i]->buf);
     for (i = 0; i < S->nsec; i++) { free(S->sec[i].d.p); free(S->sec[i].rel); }
     for (d = S->fnhead; d; d = d->fnnext) if (d->fn != S->f) RCC_dropfunc(S, d->fn, 1);
@@ -95,6 +96,7 @@ static void RCC_setup(RCC_State *S) {
     }
     /* header search order: -I, the compiler's own, then the system's */
     S->nuserinc = S->nipath;
+    if (!S->nostdinc) RCC_EXT_PATHS(S, native)
     RCC_addpath(S, &S->ipath, &S->nipath, &S->cipath, "", 0);
     if (!S->nostdinc) {
         for (i = 0; i < S->nsysinc; i++) RCC_addpath(S, &S->ipath, &S->nipath, &S->cipath, S->sysinc[i], strlen(S->sysinc[i]));
@@ -178,6 +180,8 @@ int RCC_option(RCC_State *S, const char *o) {
     else if (!strcmp(o, "-nostdinc")) S->nostdinc = 1;
     else if (!strcmp(o, "-fPIC") || !strcmp(o, "-fpic")) S->pic = 1;
     else if (!strcmp(o, "-funsigned-char")) S->unsigned_char = 1;
+    else if (!strcmp(o, "-fno-exceptions")) S->noeh = 1;
+    else if (!strcmp(o, "-Wno-narrowing")) S->narrow = 1;
     else if (!strcmp(o, "-shared")) S->shared = S->pic = 1;
     else if (!strcmp(o, "-static")) S->staticlink = 1;
     else if (!strcmp(o, "-pie")) S->pie = S->gotdata = 1;
@@ -186,6 +190,7 @@ int RCC_option(RCC_State *S, const char *o) {
     else if (!strcmp(o, "-mconsole")) S->subsystem = 3;
     else if (!strcmp(o, "-rdynamic")) S->rdynamic = 1;
     else if (!strcmp(o, "-nostdlib")) S->nostdlib = 1;
+    else if (!strncmp(o, "-stdlib=", 8)) S->cxxlib = o + 8;
     else if (!strcmp(o, "-g")) S->dbg = 1;
     else if (!strcmp(o, "-s")) S->dbg = 0;
     else if (!strncmp(o, "-Wl,", 4)) r = RCC_linkopts(S, o + 4);
@@ -194,7 +199,7 @@ int RCC_option(RCC_State *S, const char *o) {
         S->arch = strstr(t, "aarch64") || strstr(t, "arm64") ? RCC_ARM64 : RCC_X64;
         S->os = strstr(t, "windows") || strstr(t, "mingw") ? RCC_WINDOWS : strstr(t, "darwin") || strstr(t, "macos") ? RCC_MACOS : RCC_LINUX;
     } else if (o[1] == 'l') r = RCC_try(S, RCC_dolib, o + 2, NULL);
-    else if (!strncmp(o, "-W", 2) || !strncmp(o, "-f", 2) || !strncmp(o, "-m", 2) || !strncmp(o, "-std=", 5) || !strncmp(o, "-g", 2) ||
+    else if (!strncmp(o, "-W", 2) || !strncmp(o, "-f", 2) || !strncmp(o, "-m", 2) || !strncmp(o, "-std=", 5) || !strncmp(o, "-g", 2) || !strcmp(o, "-pthread") ||
              !strcmp(o, "-pipe") || !strcmp(o, "-pedantic") || !strcmp(o, "-ansi")) {} /* accepted for compatibility */
     else r = -1;
     S->err = old;
@@ -213,9 +218,10 @@ static void RCC_dosource(RCC_State *S, const char *path, const char *src) {
         if (!buf) RCC_error(S, 0, "cannot read '%s'", path);
     }
     S->unit++;
+    RCC_EXT_SOURCE(S, path)
     RCC_pp_start(S, path, buf, n);
     if (S->pponly) RCC_pp_print(S, stdout);
-    else RCC_unit(S);
+    else RCC_EXT_UNIT(S) RCC_unit(S);
 }
 
 static void RCC_doobject(RCC_State *S, const char *path, const char *unused) { (void)unused; if (S->os == RCC_WINDOWS) RCC_coff_object(S, path); else if (S->os == RCC_MACOS) RCC_macho_object(S, path); else RCC_elf_object(S, path); }
@@ -225,7 +231,7 @@ static void RCC_doexe(RCC_State *S, const char *path, const char *unused) { (voi
 static void RCC_dofile(RCC_State *S, const char *path, const char *unused) {
     size_t n = strlen(path);
     (void)unused;
-    if (n > 2 && path[n - 2] == '.' && (path[n - 1] == 'c' || path[n - 1] == 'h' || path[n - 1] == 'i')) RCC_dosource(S, path, NULL);
+    if (S->lang || RCC_EXT_ISSRC(S, path) || (n > 2 && path[n - 2] == '.' && (path[n - 1] == 'c' || path[n - 1] == 'h' || path[n - 1] == 'i'))) RCC_dosource(S, path, NULL);
     else RCC_loadfile(S, path);
 }
 
@@ -266,13 +272,17 @@ int RCC_run(RCC_State *S, int argc, char **argv) {
 
 /* ---- the command line ---- */
 
+static RCC_State *RCC_running; /* the program of -run, which may call exit */
+static void RCC_atend(void) { if (RCC_running) RCC_unload(RCC_running); }
+
 static const char RCC_usage[] =
-    "usage: rcc [options] file...\n"
-    "       rcc [options] -run file.c [arguments]\n"
+    "usage: " RCC_PROG " [options] file...\n"
+    "       " RCC_PROG " [options] -run file.c [arguments]\n"
     "  -c             compile to an object file\n"
     "  -E             preprocess only\n"
     "  -o FILE        name of the output\n"
     "  -run           compile, then run from memory\n"
+    "  -x LANGUAGE    of the files after it, whatever their names\n"
     "  -O0 -O1 -O2    optimization level\n"
     "  -IDIR -DX=Y -UX -include FILE   preprocessor options\n"
     "  -LDIR -lNAME -shared -static -pie -rdynamic -nostdlib -Wl,...   linker options\n"
@@ -296,7 +306,7 @@ static char *RCC_outname(const char *path, const char *ext) {
 static int RCC_writedeps(RCC_State *S, const char *path, const char *target, int system) {
     FILE *f = fopen(path, "w");
     int i;
-    if (!f) { fprintf(stderr, "rcc: cannot write '%s'\n", path); return -1; }
+    if (!f) { fprintf(stderr, RCC_PROG ": cannot write '%s'\n", path); return -1; }
     fprintf(f, "%s:", target);
     for (i = 0; i < S->nfilev; i++)
         if (S->filetab[i]->path[0] != '<' && (system || S->filetab[i]->dir <= S->nuserinc)) fprintf(f, " \\\n  %s", S->filetab[i]->path);
@@ -313,19 +323,19 @@ int RCC_main(int argc, char **argv) {
         const char *a = argv[i];
         if (!strcmp(a, "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(a, "-c") || !strcmp(a, "-E")) mode = a[1];
-        else if (!strcmp(a, "-S")) { fprintf(stderr, "rcc: -S is not supported: rcc writes machine code directly\n"); return 1; }
+        else if (!strcmp(a, "-S")) { fprintf(stderr, RCC_PROG ": -S is not supported: machine code is written directly\n"); return 1; }
         else if (!strcmp(a, "-run")) { mode = 'r'; if (i + 1 < argc) { last = i + 2; nsrc++; } break; }
         else if (!strcmp(a, "-MD")) md = 2;
         else if (!strcmp(a, "-MMD")) md = 1;
         else if (!strcmp(a, "-MF") && i + 1 < argc) dep = argv[++i];
         else if (!strcmp(a, "-MT") && i + 1 < argc) target = argv[++i];
-        else if (!strcmp(a, "-v") || !strcmp(a, "--version")) { printf("rcc %s\n", RCC_VERSION); return 0; }
+        else if (!strcmp(a, "-v") || !strcmp(a, "--version")) { printf(RCC_PROG " %s\n", RCC_VERSION); return 0; }
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) { fputs(RCC_usage, stdout); return 0; }
         else if (!strcmp(a, "-include") || !strcmp(a, "-isystem") || !strcmp(a, "-x")) i++;
         else if (a[0] != '-') nsrc++;
     }
     if (!nsrc) { fputs(RCC_usage, stderr); return 1; }
-    if (out && mode == 'c' && nsrc > 1) { fprintf(stderr, "rcc: -o cannot name the output of several files\n"); return 1; }
+    if (out && mode == 'c' && nsrc > 1) { fprintf(stderr, RCC_PROG ": -o cannot name the output of several files\n"); return 1; }
     /* With -c, each file gets a state of its own. pass counts the files done. */
     for (pass = 0; pass < (mode == 'c' ? nsrc : 1) && !r; pass++) {
         int src = 0, ran = 0, inputs = 0;
@@ -338,7 +348,8 @@ int RCC_main(int argc, char **argv) {
             for (i = 1; i < last && !r; i++) {
                 char *a = argv[i], *tmp = NULL;
                 size_t k;
-                if (!strcmp(a, "-o") || !strcmp(a, "-MF") || !strcmp(a, "-MT") || !strcmp(a, "-x")) { i++; continue; }
+                if (!strcmp(a, "-o") || !strcmp(a, "-MF") || !strcmp(a, "-MT")) { i++; continue; }
+                if (!strcmp(a, "-x") && i + 1 < last) { i++; S->lang = src && strcmp(argv[i], "none") ? argv[i] : NULL; continue; } /* for the files after it */
                 if (!strcmp(a, "-c") || !strcmp(a, "-E") || !strcmp(a, "-run") || !strcmp(a, "-MD") || !strcmp(a, "-MMD")) continue;
                 if (a[0] != '-') {
                     if (!src || (mode == 'c' && inputs++ != pass)) continue;
@@ -360,7 +371,7 @@ int RCC_main(int argc, char **argv) {
                         a = strcat(tmp, argv[i]);
                     }
                 if ((a[1] == 'l') == src && (a[1] != 'l' || mode != 'c') && RCC_option(S, a)) {
-                    if (a[1] != 'l') fprintf(stderr, "rcc: unknown option '%s'\n", a);
+                    if (a[1] != 'l') fprintf(stderr, RCC_PROG ": unknown option '%s'\n", a);
                     r = 1;
                 }
                 free(tmp);
@@ -368,7 +379,10 @@ int RCC_main(int argc, char **argv) {
         if (!r && mode == 'c') {
             if (!out) made = RCC_outname(file, S->os == RCC_WINDOWS ? ".obj" : ".o");
             r = RCC_write_object(S, out ? out : made);
-        } else if (!r && mode == 'r') { r = RCC_relocate(S); if (!r) { ran = 1; r = RCC_run(S, argc - last + 1, argv + last - 1); } }
+        } else if (!r && mode == 'r') {
+            r = RCC_relocate(S);
+            if (!r) { ran = 1; RCC_running = S; atexit(RCC_atend); r = RCC_run(S, argc - last + 1, argv + last - 1); RCC_running = NULL; }
+        }
         else if (!r && !mode) r = RCC_write_exe(S, out ? out : S->os == RCC_WINDOWS ? "a.exe" : "a.out");
         if (!r && md && file) {
             char *d = dep ? NULL : RCC_outname(out ? out : file, ".d"), *t = target || out ? NULL : RCC_outname(file, ".o");

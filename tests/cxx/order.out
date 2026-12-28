@@ -1,0 +1,24 @@
+0 1 2 4 a
+1 2 3 b
+1 2 c
+1 2 d
+1 2 e
+1 2 f
+1 2 g
+1 2 h
+1 2 i
+1 2 j
+1 2 3 k
+1 2 l
+1 2 m
+1 2 n
+const char* name(T) [with T = int]
+const char* name(T) [with T = const char*]
+static const char* Q<T, N>::g(int, const char*) [with T = int; int N = 3]
+Q<T, N>::Q() [with T = long int; int N = 1]
+12
+~Q
+1 1 2 2
+111 0
+114
+1

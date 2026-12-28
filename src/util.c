@@ -10,7 +10,7 @@ static void RCC_die(RCC_State *S, const char *msg) {
 
 static void *RCC_xrealloc(RCC_State *S, void *p, size_t n) {
     p = realloc(p, n);
-    if (!p) RCC_die(S, "rcc: out of memory");
+    if (!p) RCC_die(S, RCC_PROG ": out of memory");
     return p;
 }
 
@@ -71,7 +71,7 @@ static char *RCC_reserve(RCC_State *S, RCC_Buf *b, size_t n) {
 static size_t RCC_put(RCC_State *S, RCC_Buf *b, const void *p, size_t n) {
     size_t at = b->n;
     char *d = RCC_reserve(S, b, n);
-    if (p) memcpy(d, p, n);
+    if (p && n) memcpy(d, p, n);
     else if (n) memset(d, 0, n);
     b->n += n;
     return at;
@@ -219,7 +219,7 @@ static void RCC_report(RCC_State *S, uint32_t loc, const char *kind, const char 
             m[n] = 0;
         }
     } else {
-        n = snprintf(m, 64, "rcc: %s: ", kind);
+        n = snprintf(m, 64, RCC_PROG ": %s: ", kind);
         vsnprintf(m + n, 1500, fmt, ap);
     }
     if (S->diag) S->diag(S->diaguser, m);
@@ -228,6 +228,7 @@ static void RCC_report(RCC_State *S, uint32_t loc, const char *kind, const char 
 
 static void RCC_error(RCC_State *S, uint32_t loc, const char *fmt, ...) {
     va_list ap;
+    RCC_EXT_ERROR(S);
     va_start(ap, fmt);
     RCC_report(S, loc, "error", fmt, ap);
     va_end(ap);

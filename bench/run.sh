@@ -3,35 +3,15 @@
 # Usage: bench/run.sh [compile|output|size]...   (default: all three)
 # Compiles Lua and SQLite too if "tests/projects.sh fetch build/projects" has
 # downloaded them (PROJECTS names another directory).
-#
-# Times are the fastest of many runs, and the compilers take turns: other
-# programs on the machine only ever add time, and then disturb all of them.
 set -e
 cd "$(dirname "$0")/.."
+. bench/lib.sh
 B=build/bench; mkdir -p $B
 # every compiler we can build ourselves is built the same way
 gcc -O2 -w src/rcc.c -o $B/rcc
 strip $B/rcc -o $B/rcc.stripped
 $B/rcc -O2 src/rcc.c -o $B/rcc-self
-want() { case " $what " in *" $1 "*) return 0;; esac; return 1; }
 what=${*:-size compile output}
-
-# race ROUNDS COMMAND...: sets best[COMMAND] to its fastest time in microseconds
-declare -A best
-race() {
-    local n=$1 i c s e; shift
-    for ((i = 0; i < n; i++)); do
-        for c; do
-            case ${best[$c]} in failed|WRONG) continue;; esac
-            s=${EPOCHREALTIME/[.,]/}
-            if $c >/dev/null 2>&1; then
-                e=$((${EPOCHREALTIME/[.,]/} - s))
-                if [ -z "${best[$c]}" ] || [ $e -lt "${best[$c]}" ]; then best[$c]=$e; fi
-            else best[$c]=failed; fi
-        done
-    done
-}
-ms() { case ${best[$1]} in failed|WRONG) echo "${best[$1]}";; *) awk "BEGIN {printf \"%.1f\", ${best[$1]} / 1000}";; esac; }
 
 if want size; then
     echo "## Size"; echo

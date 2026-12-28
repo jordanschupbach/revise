@@ -19,6 +19,12 @@ typedef struct { char d[100]; } Big; static Big bigret(char c) { Big b; memset(&
 /* skip-run: thread-local variables do not work from memory */
 _Static_assert(sizeof(int) == 4, "int");
 static _Alignas(32) char aligned[3]; static _Thread_local int tls = 3;
+struct Ks { int a; long b[3]; } ks_out; static const struct Ks ks_in = {1, {7, 8, 9}};
+static int twice_(int x) { return 2 * x; }
+#ifdef __linux__
+static int maybe_(void) __attribute__((weakref("not_defined_anywhere")));
+#endif
+
 int main(void) {
     struct Node *t = 0; int i, out[50], sorted[50], n; char b[100]; volatile int vi = 1;
     unsigned seed = 1; for (i = 0; i < 50; i++) { seed = seed * 1103515245 + 12345; sorted[i] = (int)(seed >> 16 & 1023); t = insert(t, sorted[i]); }
@@ -36,5 +42,10 @@ int main(void) {
     { int r = 0, o = __builtin_add_overflow(2147483647, (int)RT(1), &r); CHECK(o == 1 && r == -2147483647 - 1); o = __builtin_mul_overflow(1000, (int)RT(1000), &r); CHECK(!o && r == 1000000); }
     CHECK(tls++ == 3 && tls == 4);
     { static char x[70000]; memset(x, 1, sizeof x); memcpy(x + 1, x + 35001, 20000); CHECK(x[20000] == 1); }
+    ks_out = ks_in; CHECK(ks_out.b[2] == 9);
+    { __typeof(twice_) *p = twice_; CHECK(p(4) == 8); }
+#ifdef __linux__
+    CHECK(maybe_ == 0);
+#endif
     DONE();
 }

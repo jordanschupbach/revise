@@ -1,0 +1,12 @@
++m +n +i +t -t -i -n -m = 0
++m +n +i +t -t -i -n -m = 101
++m +n +i +t -t -i -n -m = 202
++m +n +i +t -t -i -n -m = 300
++m +n +i +t -t -i -n -m = 400
++a +b -b -a = 0
++a +b -b -a +h -h = 14
+6 11 3 4 6.5 n 252
+95 8 328350
+40 1041 2
+quiet 0
+terminate

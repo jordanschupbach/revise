@@ -1,0 +1,5 @@
+#include <limits>
+#include <stdio.h>
+template <class T> void f(const char *n) { typedef std::numeric_limits<T> L; printf("%s %d%d%d%d%d%d%d%d%d%d%d%d %d %d %d %d %d %d %d %d %d ", n, L::is_specialized, L::is_signed, L::is_integer, L::is_exact, L::has_infinity, L::has_quiet_NaN, L::has_signaling_NaN, L::has_denorm, L::has_denorm_loss, L::is_iec559, L::is_bounded, L::is_modulo, L::digits, L::digits10, L::max_digits10, L::radix, L::min_exponent, L::min_exponent10, L::max_exponent, L::max_exponent10, L::traps && L::digits > 1);
+ printf("%Lg %Lg %Lg %Lg %Lg %Lg %Lg %d\n", (long double)L::min(), (long double)L::max(), (long double)L::lowest(), (long double)L::epsilon(), (long double)L::round_error(), (long double)L::infinity(), (long double)L::denorm_min(), L::round_style); }
+int main() { f<bool>("b"); f<signed char>("sc"); f<unsigned char>("uc"); f<char16_t>("16"); f<char32_t>("32"); f<short>("s"); f<unsigned short>("us"); f<int>("i"); f<unsigned>("u"); f<long long>("ll"); f<unsigned long long>("ull"); f<float>("f"); f<double>("d"); }

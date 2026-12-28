@@ -27,13 +27,33 @@ static void RCC_coff_object(RCC_State *S, const char *path) {
     RCC_Buf o = {0}, h = {0}, sym = {0}, str = {0};
     int i, j, n = 0, nsec = 0;
     uint64_t at;
+    for (i = 1; i < S->nsec; i++) /* no offset table here: a pointer for each symbol does the same */
+        for (j = 0; j < S->sec[i].nrel; j++) {
+            RCC_Rel *r = &S->sec[i].rel[j];
+            int y = r->sym;
+            if (r->type != RCC_R_GOTPCX) continue;
+            if (!S->lsym[y].got) {
+                uint64_t cell = RCC_secspace(S, RCC_RODATA, 8, 8);
+                RCC_addrel(S, RCC_RODATA, cell, RCC_R_ABS64, y, 0);
+                S->lsym[y].refd = 1;
+                cell = (uint64_t)RCC_newsym(S, "", RCC_RODATA, cell, 0, RCC_LOCAL, 0);
+                S->lsym[cell].refd = 1;
+                S->lsym[y].got = (int)cell;
+            }
+            r = &S->sec[i].rel[j];
+            r->type = RCC_R_PC32;
+            r->sym = S->lsym[y].got;
+        }
+    RCC_EXT_SPLIT(S)
     for (i = 1; i < S->nsec; i++) if (S->sec[i].d.n || S->sec[i].nrel) S->sec[i].osec = ++nsec;
+    if (nsec > 0xfeff) RCC_error(S, 0, "too many sections for a COFF file");
+    n = RCC_EXT_COFFSECS(S, &sym, &str, n);
     for (i = 1; i < S->nlsym; i++) {
         RCC_LSym *y = &S->lsym[i];
         int sec = y->sec > 0 ? S->sec[y->sec].osec : 0;
         if ((y->sec == RCC_SEC_UNDEF && !y->refd) || (!y->refd && !strcmp(y->name, ".L"))) continue;
-        if (y->bind == RCC_WEAK && y->sec > 0) { /* a weak alias of a private definition */
-            RCC_coffsym(S, &sym, &str, RCC_fmt(S, ".weak.%s", y->name), y->val, sec, y->type == RCC_ST_FUNC, 3, 0);
+        if (y->bind == RCC_WEAK) { /* a weak alias of a private definition, or of nothing: address 0 */
+            RCC_coffsym(S, &sym, &str, RCC_fmt(S, ".weak.%s", y->name), sec ? y->val : 0, sec ? sec : 0xffff, y->type == RCC_ST_FUNC, 3, 0);
             n++;
         }
         y->out = n;
@@ -41,7 +61,6 @@ static void RCC_coff_object(RCC_State *S, const char *path) {
                     y->bind == RCC_LOCAL && sec ? 3 : y->bind == RCC_WEAK ? 105 : 2, y->bind == RCC_WEAK);
         n++;
         if (y->bind == RCC_WEAK) {
-            if (y->sec <= 0) RCC_error(S, 0, "weak references are not supported in COFF files: '%s'", y->name);
             RCC_putint(S, &sym, (uint64_t)n - 2, 4);
             RCC_putint(S, &sym, 3, 4);
             RCC_put(S, &sym, NULL, 10);
@@ -74,7 +93,7 @@ static void RCC_coff_object(RCC_State *S, const char *path) {
         RCC_putint(S, &h, 0, 4);
         RCC_putint(S, &h, many ? 0xffff : (uint64_t)s->nrel, 2);
         RCC_putint(S, &h, 0, 2);
-        RCC_putint(S, &h, RCC_coffflags(s) | (uint32_t)(RCC_log2((uint64_t)s->align) + 1) << 20 | (many ? RCC_CF_MANYREL : 0), 4);
+        RCC_putint(S, &h, RCC_coffflags(s) | (uint32_t)(RCC_log2((uint64_t)s->align) + 1) << 20 | (s->flags & RCC_S_COMDAT ? RCC_CF_COMDAT : 0) | (many ? RCC_CF_MANYREL : 0), 4);
     }
     at = RCC_put(S, &o, sym.p, sym.n);
     RCC_putint(S, &o, str.n + 4, 4);
@@ -156,6 +175,20 @@ static int RCC_gnuimport(RCC_State *S, const char *path, const char *d) {
     return 1;
 }
 
+/* Was the code dropped that these unwind tables belong to? Only the end of the
+   section's name tells, from the '$' on. */
+static int RCC_coffdropped(RCC_State *S, const char *d, int nsec, const int *map, const char *str, const char *end) {
+    int i;
+    for (i = 1; i <= nsec; i++) {
+        const char *h = d + 20 + 40 * (i - 1), *nm;
+        if (map[i] >= 0 || !(RCC_rd(h + 36, 4) & RCC_CF_CODE)) continue;
+        nm = RCC_strn(S, h, h[7] ? 8 : strlen(h));
+        if (nm[0] == '/') nm = str + strtoul(nm + 1, NULL, 10);
+        if ((nm = strchr(nm, '$')) != NULL && !strcmp(nm, end)) return 1;
+    }
+    return 0;
+}
+
 static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
     int nsec, i, *map, *sym;
     uint32_t nsym, k, j;
@@ -180,7 +213,7 @@ static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
     sym = RCC_alloc(S, &S->perm, (size_t)(nsym + 1) * sizeof *sym);
     /* a COMDAT section is dropped if its symbol, the second one that is in it, has a definition */
     for (k = 0; k < nsym; k += 1 + (uint8_t)p[k * 18 + 17]) {
-        int s = (int16_t)RCC_rd(p + k * 18 + 12, 2);
+        int s = (int)RCC_rd(p + k * 18 + 12, 2);
         if (s <= 0 || s > nsec || !(RCC_rd(d + 20 + (s - 1) * 40 + 36, 4) & RCC_CF_COMDAT)) continue;
         if (p[k * 18 + 16] == 3 && p[k * 18 + 17]) { /* the section's own symbol */
             if (p[k * 18 + 18 + 14] == 5 && map[RCC_rd(p + k * 18 + 18 + 12, 2)] < 0) map[s] = -1;
@@ -194,7 +227,11 @@ static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
         int al = fl >> 20 & 15 ? 1 << ((fl >> 20 & 15) - 1) : 1, f, to;
         nm = RCC_strn(S, h, h[7] ? 8 : strlen(h));
         if (nm[0] == '/') nm = d + RCC_rd(d + 8, 4) + nsym * 18 + strtoul(nm + 1, NULL, 10);
-        if (map[i] < 0 || fl & 0xa00 || !strncmp(nm, ".pdata", 6) || !strncmp(nm, ".xdata", 6) || !strncmp(nm, ".debug", 6) || !strncmp(nm, ".rsrc", 5) || !strcmp(nm, ".eh_frame")) { map[i] = map[i] < 0 ? -1 : 0; continue; }
+        if (!strncmp(nm, ".pdata", 6) || !strncmp(nm, ".xdata", 6)) {
+            if (!RCC_EXT_UNWIND || (nm[6] == '$' && RCC_coffdropped(S, d, nsec, map, p + nsym * 18, nm + 6))) map[i] = -1;
+            else nm = nm[1] == 'p' ? ".pdata" : ".xdata";
+        }
+        if (map[i] < 0 || fl & 0xa00 || !strncmp(nm, ".debug", 6) || !strncmp(nm, ".rsrc", 5) || !strcmp(nm, ".eh_frame")) { map[i] = map[i] < 0 ? -1 : 0; continue; }
         f = (fl & RCC_CF_CODE ? RCC_S_EXEC : 0) | (fl & 0x80000000u ? RCC_S_WRITE : 0) | (fl & RCC_CF_BSS ? RCC_S_BSS : 0);
         if (!strncmp(nm, ".tls", 4)) to = f & RCC_S_BSS ? RCC_TBSS : RCC_TDATA;
         else if (!strncmp(nm, ".ctors", 6)) to = RCC_INITARR;
@@ -210,8 +247,9 @@ static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
     }
     for (k = 0; k < nsym; k += 1 + (uint8_t)p[k * 18 + 17]) {
         const char *q = p + k * 18;
-        int s = (int16_t)RCC_rd(q + 12, 2), cls = (uint8_t)q[16], type = RCC_rd(q + 14, 2) == 0x20 ? RCC_ST_FUNC : RCC_ST_NONE, sec = s > 0 && s <= nsec ? map[s] : 0;
+        int s = (int)RCC_rd(q + 12, 2), cls = (uint8_t)q[16], type = RCC_rd(q + 14, 2) == 0x20 ? RCC_ST_FUNC : RCC_ST_NONE, sec = s > 0 && s <= nsec ? map[s] : 0;
         uint64_t val = RCC_rd(q + 8, 4) + (s > 0 && s <= nsec ? base[s] : 0);
+        if (s > 0xfeff) s -= 0x10000; /* -1: absolute, -2: for debuggers */
         if (s == -2) continue;
         nm = RCC_coffstr(S, d, q);
         if (sec == RCC_TDATA || sec == RCC_TBSS) type = RCC_ST_TLS;
@@ -224,7 +262,7 @@ static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
             if (S->lsym[sym[k]].sec == RCC_SEC_UNDEF && !S->lsym[sym[k]].refd) S->lsym[sym[k]].bind = RCC_WEAK;
             S->lsym[sym[k]].refd = 1;
         } else if (s == -1) RCC_define_lsym(S, sym[k], RCC_SEC_ABS, val, 0, RCC_GLOBAL, 0, path);
-        else if (s > 0) { if (sec > 0) { RCC_define_lsym(S, sym[k], sec, val, 0, RCC_GLOBAL, type, path); S->lsym[sym[k]].fromlib = (uint8_t)S->inlib; } }
+        else if (s > 0) { if (sec > 0) { RCC_define_lsym(S, sym[k], sec, val, 0, RCC_rd(d + 20 + (s - 1) * 40 + 36, 4) & RCC_CF_COMDAT ? RCC_WEAK : RCC_GLOBAL, type, path); S->lsym[sym[k]].fromlib = (uint8_t)S->inlib; } }
         else if (val) { /* common */
             RCC_LSym *y = &S->lsym[sym[k]];
             if (y->sec == RCC_SEC_UNDEF) { y->sec = RCC_SEC_COMMON; y->size = val; y->val = 32; }
@@ -320,25 +358,32 @@ static const char RCC_winstart[] =
     "int main(int, char **, char **); void exit(int); int _crt_atexit(F *); void __set_app_type(int); void _fpreset(void);\n"
     "int __getmainargs(int *, char ***, char ***, int, int *);\n"
     "void __main(void) {}\nint atexit(F *f) { return _crt_atexit(f); }\n"
-    "void mainCRTStartup(void) { int n, m = 0; char **a, **e; _fpreset(); __set_app_type(APP); __getmainargs(&n, &a, &e, 0, &m); atexit(fini); init(); exit(main(n, a, e)); }\n"
+    "void mainCRTStartup(void) { int n, m = 0; char **a, **e; _fpreset(); __set_app_type(APP); __getmainargs(&n, &a, &e, 0, &m); atexit(fini); init(); n = main(n, a, e); END; exit(n); }\n"
     "#endif\n";
 
 static void RCC_dosource(RCC_State *S, const char *path, const char *src);
 
-static void RCC_winlibs(RCC_State *S, int exe) {
+static void RCC_crtlibs(RCC_State *S) {
     static const char *const libs[] = {"mingwex", "mingw32", "gcc", "msvcrt", "moldname", "kernel32"};
     int i, k;
+    for (k = 0; k < 2; k++) /* they need each other */
+        for (i = 0; i < 6; i++) if (!RCC_loadopt(S, RCC_fmt(S, "lib%s.a", libs[i])) && i >= 3 && i != 4) RCC_loadopt(S, RCC_fmt(S, "%s.lib", i == 3 ? "ucrt" : libs[i]));
+}
+
+static void RCC_winlibs(RCC_State *S, int exe) {
     if (S->nostdlib) return;
     if (exe) {
         RCC_Buf defs = S->defs;
         memset(&S->defs, 0, sizeof S->defs);
         RCC_puts(S, &S->defs, S->shared ? "#define DLL 1\n" : S->subsystem == 2 ? "#define APP 2\n" : "#define APP 1\n");
+        RCC_puts(S, &S->defs, RCC_EXT_WINDEFS);
         RCC_dosource(S, "<startup>", RCC_winstart);
+        RCC_EXT_WINSTART(S)
         free(S->defs.p);
         S->defs = defs;
     }
-    for (k = 0; k < 2; k++) /* they need each other */
-        for (i = 0; i < 6; i++) if (!RCC_loadopt(S, RCC_fmt(S, "lib%s.a", libs[i])) && i >= 3 && i != 4) RCC_loadopt(S, RCC_fmt(S, "%s.lib", i == 3 ? "ucrt" : libs[i]));
+    RCC_EXT_LIBS(S)
+    RCC_crtlibs(S);
 }
 
 /* Gives every imported symbol a slot in the import address table, grouped by
@@ -462,6 +507,7 @@ static void RCC_weakdefaults(RCC_State *S) {
         RCC_LSym *y = &S->lsym[S->weakal[i] > 0 ? S->weakal[i] : 0], *d;
         if (S->weakal[i] <= 0 || S->weakal[i + 1] > 0 || y->sec != RCC_SEC_UNDEF) continue;
         d = &S->lsym[-S->weakal[i + 1]];
+        if (d->sec == RCC_SEC_ABS && !d->val) { y->bind = RCC_WEAK; continue; } /* missing, and that's fine */
         y->sec = d->sec; y->val = d->val; y->type = d->type; y->lib = d->lib; y->impname = d->impname; y->ver = d->ver;
     }
 }
@@ -479,6 +525,27 @@ static void RCC_ownimports(RCC_State *S) {
         S->lsym[i].sec = RCC_DATA;
         RCC_addrel(S, RCC_DATA, S->lsym[i].val, RCC_R_ABS64, k, 0);
     }
+}
+
+static void *RCC_hostsym(RCC_State *S, const char *name);
+static void RCC_ownexit(RCC_State *S, int need);
+
+/* Running from memory: what mingw-w64 has in no DLL, such as its printf. */
+static void RCC_memlibs(RCC_State *S) {
+    int i;
+    for (i = 1; i < S->nlsym && !(S->lsym[i].sec == RCC_SEC_UNDEF && S->lsym[i].refd && !RCC_hostsym(S, S->lsym[i].name)); i++) {}
+    if (i == S->nlsym || S->nostdlib) return;
+    RCC_ownexit(S, S->lsym[RCC_global(S, "atexit")].sec == RCC_SEC_UNDEF); /* the library uses it too */
+    RCC_crtlibs(S);
+    RCC_ownimports(S);
+    for (i = 1; i < S->nlsym; i++)
+        if (S->lsym[i].sec == RCC_SEC_IAT) {
+            int k = (int)S->lsym[i].val;
+            S->lsym[i].val = RCC_secspace(S, RCC_DATA, 8, 8);
+            S->lsym[i].sec = RCC_DATA;
+            RCC_addrel(S, RCC_DATA, S->lsym[i].val, RCC_R_ABS64, k, 0);
+            S->lsym[k].refd |= S->lsym[i].refd;
+        }
 }
 
 static void RCC_pe_exe(RCC_State *S, const char *path) {
@@ -586,6 +653,7 @@ static void RCC_pe_exe(RCC_State *S, const char *path) {
     RCC_wr(h + 124, S->sec[dir].d.n, 4);
     if (rel.n) { RCC_wr(h + 152, va[3] - base, 4); RCC_wr(h + 156, rel.n, 4); }
     if (tls) { RCC_wr(h + 184, S->sec[tls].addr - base, 4); RCC_wr(h + 188, 40, 4); }
+    RCC_EXT_PDATA(S, h + 136, base)
     h += 240;
     for (i = 0; i < (rel.n ? 4 : 3); i++, h += 40) {
         memcpy(h, names[i], strlen(names[i]));

@@ -17,7 +17,7 @@ $(B)/rcc: $(SRC)
 
 # the single-file version, for embedding
 $(B)/rcc.h: $(SRC) $(B)/amalgamate
-	$(B)/amalgamate $@ src
+	$(B)/amalgamate $@ rcc src/rcc.h src/rcc.c
 
 $(B)/amalgamate: tools/amalgamate.c
 	@mkdir -p $(B)
@@ -73,6 +73,9 @@ fuzz: $(B)/rcc
 
 bench:
 	bash bench/run.sh
+
+# r++, the C++ compiler, is a project of its own on top of rcc
+-include rxx/rxx.mk
 
 clean:
 	rm -rf $(B)

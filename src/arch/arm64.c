@@ -613,7 +613,7 @@ static void RCC_a64ins(RCC_State *S, int v, int next) {
         return;
     }
     case RCC_IGOTO: RCC_a3(S, 0xd61f0000, 0, 0, RCC_src(S, i->a, RCC_X16), 0); return;
-    case RCC_JMP: RCC_a64b(S, k->succ[0], next); return;
+    case RCC_JMP: case RCC_INVOKE: RCC_a64b(S, k->succ[0], next); return;
     case RCC_BR: RCC_a64br(S, i, k->succ[0], k->succ[1], next); return;
     case RCC_SWITCH:
         r = RCC_src(S, i->a, RCC_X16);

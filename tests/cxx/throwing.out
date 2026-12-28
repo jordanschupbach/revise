@@ -1,0 +1,21 @@
+local: 1 live 0
+array: 2 live 0
+members: 3 live 0
+members2: 1 live 0
+base: 5 live 0
+temps: 1 live 0
+return: 7 live 0
+delete: 4 live 0
+delete[]: 2 live 0
+none: 0 live 0
+1111 4
+wide 0 wide 0 wide 0 wide 0 
+1 wide 0 wide 0 
+clean 10
+clean 1
+2
+clean 5
+5
+E1 Ec101 ~E1 Ec201 got 201 ~E201 ~E101 
+E2 got 3 ~E3 
+E4 got 4 ~E4 

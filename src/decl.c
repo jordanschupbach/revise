@@ -25,6 +25,76 @@ static void RCC_skipparens(RCC_State *S) {
 
 enum { RCC_A_PACKED = 1, RCC_A_TRANSPARENT = 2 };
 
+/* One attribute; returns RCC_A_* flags. */
+static int RCC_attr1(RCC_State *S, RCC_Decl *a) {
+    int fl = 0;
+    RCC_Sym *y;
+    if (S->tok.k != RCC_T_ID && S->tok.k < RCC_T_KW) RCC_error(S, S->tok.loc, "invalid attribute");
+    y = S->tok.u.id;
+    RCC_next(S);
+    if (RCC_attrname(y, "packed")) {
+        fl |= RCC_A_PACKED;
+    } else if (RCC_attrname(y, "aligned") || RCC_attrname(y, "align")) {
+        int al = 16;
+        if (RCC_accept(S, '(')) { al = (int)RCC_constexpr(S); RCC_expect(S, ')'); }
+        if (al <= 0 || al & (al - 1)) RCC_error(S, S->tok.loc, "alignment is not a power of two");
+        if (a && al > a->align) a->align = al;
+    } else if (!a) {
+        if (S->tok.k == '(') RCC_skipparens(S);
+    } else if (RCC_attrname(y, "section")) {
+        RCC_Type *e;
+        int64_t n;
+        RCC_next(S);
+        a->section = RCC_strlit(S, &e, &n);
+        a->section = RCC_strn(S, a->section, strlen(a->section));
+        RCC_expect(S, ')');
+    } else if (RCC_attrname(y, "alias") || RCC_attrname(y, "weakref")) {
+        RCC_Type *e;
+        const char *s;
+        int64_t n;
+        RCC_next(S);
+        s = RCC_strlit(S, &e, &n);
+        s = RCC_strn(S, s, strlen(s));
+        if (RCC_attrname(y, "alias")) a->alias = s;
+        else { /* another name for something that may be missing */
+            a->asmname = S->os == RCC_MACOS ? RCC_fmt(S, "_%s", s) : s;
+            a->weak = a->is_extern = 1;
+            a->is_static = 0;
+        }
+        RCC_expect(S, ')');
+    } else if (RCC_attrname(y, "cleanup")) {
+        RCC_next(S);
+        RCC_EXT_CLEANUP(S, a);
+        RCC_expect(S, ')');
+    } else if (RCC_attrname(y, "mode")) {
+        static const char *const modes[] = {"QI", "HI", "SI", "DI", "word", "pointer"};
+        int m;
+        RCC_next(S);
+        for (m = 0; m < 6; m++) if (S->tok.k == RCC_T_ID && RCC_attrname(S->tok.u.id, modes[m])) a->mode = (uint8_t)(m > 3 ? 8 : 1 << m);
+        RCC_next(S);
+        RCC_expect(S, ')');
+    } else if (RCC_attrname(y, "visibility")) {
+        RCC_next(S);
+        a->hidden = S->tok.len > 1 && S->tok.u.s[1] == 'h';
+        RCC_next(S);
+        RCC_expect(S, ')');
+    } else {
+        if (RCC_attrname(y, "weak")) a->weak = 1;
+        else if (RCC_attrname(y, "dllexport")) a->dllexport = 1;
+        else if (RCC_attrname(y, "dllimport")) a->dllimport = 1;
+        else if (RCC_attrname(y, "noreturn")) a->forced |= 2;
+        else if (RCC_attrname(y, "noinline")) a->noinl = 1;
+        else if (RCC_attrname(y, "always_inline")) a->forced |= 1;
+        else if (RCC_attrname(y, "gnu_inline")) a->gnu_inline = 1;
+        else if (RCC_attrname(y, "constructor")) a->ctor = 1;
+        else if (RCC_attrname(y, "destructor")) a->dtor = 1;
+        else if (RCC_attrname(y, "used")) a->defined |= 2;
+        RCC_EXT_ATTR(S, y, a)
+        if (S->tok.k == '(') RCC_skipparens(S);
+    }
+    return fl;
+}
+
 /* Parses attributes, __declspec and asm labels. a collects what applies to a
    declaration; the result is a set of RCC_A_* flags for struct types. */
 static int RCC_attrs(RCC_State *S, RCC_Decl *a) {
@@ -45,61 +115,7 @@ static int RCC_attrs(RCC_State *S, RCC_Decl *a) {
         RCC_next(S);
         RCC_expect(S, '(');
         if (k == RCC_K___attribute__) RCC_expect(S, '(');
-        while (S->tok.k != ')') {
-            RCC_Sym *y;
-            if (RCC_accept(S, ',')) continue;
-            if (S->tok.k != RCC_T_ID && S->tok.k < RCC_T_KW) RCC_error(S, S->tok.loc, "invalid attribute");
-            y = S->tok.u.id;
-            RCC_next(S);
-            if (RCC_attrname(y, "packed")) {
-                fl |= RCC_A_PACKED;
-            } else if (RCC_attrname(y, "aligned") || RCC_attrname(y, "align")) {
-                int al = 16;
-                if (RCC_accept(S, '(')) { al = (int)RCC_constexpr(S); RCC_expect(S, ')'); }
-                if (al <= 0 || al & (al - 1)) RCC_error(S, S->tok.loc, "alignment is not a power of two");
-                if (a && al > a->align) a->align = al;
-            } else if (!a) {
-                if (S->tok.k == '(') RCC_skipparens(S);
-            } else if (RCC_attrname(y, "section")) {
-                RCC_Type *e;
-                int64_t n;
-                RCC_next(S);
-                a->section = RCC_strlit(S, &e, &n);
-                a->section = RCC_strn(S, a->section, strlen(a->section));
-                RCC_expect(S, ')');
-            } else if (RCC_attrname(y, "alias")) {
-                RCC_Type *e;
-                int64_t n;
-                RCC_next(S);
-                a->alias = RCC_strlit(S, &e, &n);
-                a->alias = RCC_strn(S, a->alias, strlen(a->alias));
-                RCC_expect(S, ')');
-            } else if (RCC_attrname(y, "mode")) {
-                static const char *const modes[] = {"QI", "HI", "SI", "DI", "word", "pointer"};
-                int m;
-                RCC_next(S);
-                for (m = 0; m < 6; m++) if (S->tok.k == RCC_T_ID && RCC_attrname(S->tok.u.id, modes[m])) a->mode = (uint8_t)(m > 3 ? 8 : 1 << m);
-                RCC_next(S);
-                RCC_expect(S, ')');
-            } else if (RCC_attrname(y, "visibility")) {
-                RCC_next(S);
-                a->hidden = S->tok.len > 1 && S->tok.u.s[1] == 'h';
-                RCC_next(S);
-                RCC_expect(S, ')');
-            } else {
-                if (RCC_attrname(y, "weak")) a->weak = 1;
-                else if (RCC_attrname(y, "dllexport")) a->dllexport = 1;
-                else if (RCC_attrname(y, "dllimport")) a->dllimport = 1;
-                else if (RCC_attrname(y, "noreturn")) a->forced |= 2;
-                else if (RCC_attrname(y, "noinline")) a->noinl = 1;
-                else if (RCC_attrname(y, "always_inline")) a->forced |= 1;
-                else if (RCC_attrname(y, "gnu_inline")) a->gnu_inline = 1;
-                else if (RCC_attrname(y, "constructor")) a->ctor = 1;
-                else if (RCC_attrname(y, "destructor")) a->dtor = 1;
-                else if (RCC_attrname(y, "used")) a->defined |= 2;
-                if (S->tok.k == '(') RCC_skipparens(S);
-            }
-        }
+        while (S->tok.k != ')') if (!RCC_accept(S, ',')) fl |= RCC_attr1(S, a);
         RCC_expect(S, ')');
         if (k == RCC_K___attribute__) RCC_expect(S, ')');
     }
@@ -206,9 +222,10 @@ static RCC_Type *RCC_enumspec(RCC_State *S) {
     RCC_Sym *tag = NULL;
     RCC_Decl a, *first = NULL, *d;
     int64_t v = 0, lo = 0, hi = 0;
+    int fl;
     memset(&a, 0, sizeof a);
     RCC_next(S);
-    RCC_attrs(S, &a);
+    fl = RCC_attrs(S, &a);
     if (S->tok.k == RCC_T_ID) { tag = S->tok.u.id; RCC_next(S); t = tag->tag; }
     if (!t || (S->tok.k == '{' && t->vlaslot != S->level)) {
         t = RCC_newtype(S, RCC_UINT, NULL);
@@ -235,8 +252,9 @@ static RCC_Type *RCC_enumspec(RCC_State *S) {
         if (!RCC_accept(S, ',')) break;
     }
     RCC_expect(S, '}');
-    RCC_attrs(S, &a);
+    fl |= RCC_attrs(S, &a);
     t->kind = lo < 0 ? RCC_INT : RCC_UINT;
+    if (fl & RCC_A_PACKED) t->kind = lo < 0 ? lo >= -128 && hi < 128 ? RCC_SCHAR : lo >= -32768 && hi < 32768 ? RCC_SHORT : RCC_INT : hi < 256 ? RCC_UCHAR : hi < 65536 ? RCC_USHORT : RCC_UINT;
     if (hi > 0xffffffff || lo < INT32_MIN || (lo < 0 && hi > 0x7fffffff)) t->kind = RCC_LLONG;
     return t;
 }
@@ -853,20 +871,20 @@ static void RCC_staticinit(RCC_State *S, RCC_Decl *d, int init) {
     d->tentative = 0;
 }
 
-static void RCC_localinit(RCC_State *S, RCC_Decl *d) {
+static void RCC_localinit(RCC_State *S, RCC_Decl *d, int slot) {
     RCC_Type *t = d->ty;
     int zero = 0;
     int64_t n;
     if (t->kind >= RCC_ARRAY && (S->tok.k == '{' || S->tok.k == RCC_T_STR)) {
         zero = S->f->nins;
-        RCC_zero(S, d->slot, RCC_sizeof(S, t));
+        RCC_zero(S, slot, RCC_sizeof(S, t));
         /* find the instruction: slot address leaves may have come first */
         while (RCC_I(zero)->op != RCC_MZERO) zero++;
     }
-    n = RCC_initelem(S, d->slot, t, 0, NULL);
+    n = RCC_initelem(S, slot, t, 0, NULL);
     if (t->kind == RCC_ARRAY && t->len < 0) {
         d->ty = RCC_qualify(S, RCC_arrayof(S, t->base, n), t->quals);
-        S->f->slot[d->slot].size = RCC_sizeof(S, d->ty);
+        S->f->slot[slot].size = RCC_sizeof(S, d->ty);
         if (zero) RCC_I(zero)->imm = RCC_sizeof(S, d->ty);
     }
 }
@@ -889,7 +907,7 @@ static RCC_Node *RCC_compound(RCC_State *S, RCC_Type *t) {
     {
         RCC_Node *pend = S->initpend;
         S->initpend = NULL;
-        RCC_localinit(S, d);
+        RCC_localinit(S, d, d->slot);
         S->initpend = pend;
     }
     n = RCC_endregion(S, r, RCC_slotnode(S, d->ty, d->slot), d->ty);
@@ -1100,19 +1118,25 @@ static void RCC_declaration(RCC_State *S) {
                 RCC_store(S, RCC_I64, RCC_slotaddr(S, d->slot), 0, v, 0);
                 RCC_bind(S, name, d, 0);
             } else {
-                int al = RCC_alignof(S, t);
+                int al = RCC_alignof(S, t), room = 0, init;
                 if (b.align > al) al = b.align;
                 d->align = b.align;
                 if (S->tok.k != '=') RCC_needcomplete(S, t, b.loc);
                 if (t->kind == RCC_VOID) RCC_error(S, b.loc, "variable has type void");
                 if (al > 16) { /* frames are only aligned to 16: leave room, and keep a pointer */
-                    int raw = RCC_slotaddr(S, RCC_newslot(S, RCC_sizeof(S, t) + al, 16));
+                    room = RCC_newslot(S, 0, 16);
                     d->slot = RCC_newslot(S, 8, 8);
                     d->vla = 1;
-                    RCC_store(S, RCC_I64, RCC_slotaddr(S, d->slot), 0, RCC_bin(S, RCC_AND, RCC_I64, RCC_addk(S, raw, al - 1), RCC_iconst(S, RCC_I64, -al)), 0);
+                    RCC_store(S, RCC_I64, RCC_slotaddr(S, d->slot), 0, RCC_bin(S, RCC_AND, RCC_I64, RCC_addk(S, RCC_slotaddr(S, room), al - 1), RCC_iconst(S, RCC_I64, -al)), 0);
                 } else d->slot = RCC_newslot(S, RCC_sizeof(S, t), al < 1 ? 1 : al);
                 RCC_bind(S, name, d, 0);
-                if (RCC_accept(S, '=')) RCC_localinit(S, d);
+                init = room ? RCC_newslot(S, RCC_sizeof(S, t), 16) : d->slot;
+                if (!RCC_accept(S, '=')) init = 0;
+                else RCC_localinit(S, d, init);
+                if (room) {
+                    S->f->slot[room].size = RCC_sizeof(S, d->ty) + al;
+                    if (init) RCC_copy(S, RCC_declref(S, d), RCC_adr(RCC_slotaddr(S, init), 0), RCC_sizeof(S, d->ty), 0);
+                }
             }
         }
         if (!RCC_accept(S, ',')) break;
@@ -1148,6 +1172,18 @@ static int RCC_getlabel(RCC_State *S, RCC_Sym *y) {
         y->labelfn = S->fnid;
     }
     return y->label;
+}
+
+/* The block of a label whose address is taken. */
+static int RCC_labeladdr(RCC_State *S, RCC_Sym *y) {
+    int k = RCC_getlabel(S, y); /* may move the table */
+    RCC_Label *l = &S->labels[k];
+    if (!l->addrtaken) {
+        l->addrtaken = 1;
+        RCC_GROW(S, S->ltaken, S->nltaken, S->cltaken);
+        S->ltaken[S->nltaken++] = l->blk;
+    }
+    return l->blk;
 }
 
 /* Restores the stack pointer when leaving scopes that hold VLAs. */
@@ -1218,10 +1254,35 @@ static RCC_Node *RCC_condition(RCC_State *S) {
     return n;
 }
 
+/* Jumps to the case for the value in slot address sv. */
+static void RCC_endswitch(RCC_State *S, RCC_Switch *sw, int sv, int ty, int end) {
+    int i;
+    if (!sw->deflt) sw->deflt = end;
+    if (S->ncases > sw->case0) {
+        RCC_Case *c = S->cases + sw->case0;
+        int cnt = S->ncases - sw->case0, j = 0;
+        /* sort 64-bit unsigned values as unsigned by flipping the top bit */
+        int64_t flip = ty == RCC_I64 && RCC_isunsigned(S, sw->ty) ? INT64_MIN : 0;
+        for (i = 0; i < cnt; i++) { c[i].lo ^= flip; c[i].hi ^= flip; }
+        qsort(c, (size_t)cnt, sizeof *c, RCC_casecmp);
+        for (i = 1; i < cnt; i++) if (c[i].lo <= c[i - 1].hi) RCC_error(S, S->tok.loc, "duplicate case value %lld", (long long)c[i].lo);
+        for (i = 1; i < cnt; i++) { /* merge neighbours with the same target */
+            if (c[i].blk == c[j].blk && c[i].lo == c[j].hi + 1) c[j].hi = c[i].hi;
+            else c[++j] = c[i];
+        }
+        cnt = j + 1;
+        for (i = 0; i < cnt; i++) { c[i].lo ^= flip; c[i].hi ^= flip; }
+        RCC_dispatch(S, RCC_load(S, ty, sv, 0, 0), ty, c, cnt, sw->deflt);
+    } else {
+        RCC_jmp(S, sw->deflt);
+    }
+    S->ncases = sw->case0;
+}
+
 static void RCC_switchstmt(RCC_State *S) {
     RCC_Switch sw;
     RCC_Node *n;
-    int v, sv, body, disp, end, i, oldbrk = S->brk, oldvla = S->brkvla, ty;
+    int v, sv, body, disp, end, oldbrk = S->brk, oldvla = S->brkvla, ty;
     n = RCC_promote(S, RCC_condition(S));
     if (!RCC_isint(n->ty)) RCC_error(S, n->loc, "switch value is not an integer");
     v = RCC_gen(S, n);
@@ -1244,27 +1305,7 @@ static void RCC_switchstmt(RCC_State *S) {
     RCC_stmt(S, NULL);
     if (S->cur) RCC_jmp(S, end);
     RCC_start(S, disp);
-    if (!sw.deflt) sw.deflt = end;
-    if (S->ncases > sw.case0) {
-        RCC_Case *c = S->cases + sw.case0;
-        int cnt = S->ncases - sw.case0, j = 0;
-        /* sort 64-bit unsigned values as unsigned by flipping the top bit */
-        int64_t flip = ty == RCC_I64 && RCC_isunsigned(S, sw.ty) ? INT64_MIN : 0;
-        for (i = 0; i < cnt; i++) { c[i].lo ^= flip; c[i].hi ^= flip; }
-        qsort(c, (size_t)cnt, sizeof *c, RCC_casecmp);
-        for (i = 1; i < cnt; i++) if (c[i].lo <= c[i - 1].hi) RCC_error(S, S->tok.loc, "duplicate case value %lld", (long long)c[i].lo);
-        for (i = 1; i < cnt; i++) { /* merge neighbours with the same target */
-            if (c[i].blk == c[j].blk && c[i].lo == c[j].hi + 1) c[j].hi = c[i].hi;
-            else c[++j] = c[i];
-        }
-        cnt = j + 1;
-        for (i = 0; i < cnt; i++) { c[i].lo ^= flip; c[i].hi ^= flip; }
-        v = RCC_load(S, ty, sv, 0, 0);
-        RCC_dispatch(S, v, ty, c, cnt, sw.deflt);
-    } else {
-        RCC_jmp(S, sw.deflt);
-    }
-    S->ncases = sw.case0;
+    RCC_endswitch(S, &sw, sv, ty, end);
     S->sw = sw.up;
     S->brk = oldbrk;
     S->brkvla = oldvla;
@@ -1324,19 +1365,29 @@ static void RCC_loop(RCC_State *S, RCC_Node *cond, RCC_Node *inc, int first) {
     S->contvla = vc;
 }
 
-static void RCC_asmstmt(RCC_State *S) {
+/* The start of an asm statement. There is no assembler: only an empty template,
+   breakpoints and hints are understood; others are an error if the function is needed. */
+static void RCC_asmstart(RCC_State *S) {
     RCC_Type *e;
     int64_t n;
     uint32_t loc = S->tok.loc;
     const char *s;
-    RCC_Node *out[8];
-    int nout = 0, sect;
     RCC_next(S);
     while (S->tok.k == RCC_K_volatile || S->tok.k == RCC_K_inline || S->tok.k == RCC_K_goto) RCC_next(S);
     RCC_expect(S, '(');
     s = RCC_strlit(S, &e, &n);
     while (*s == ' ' || *s == '\t' || *s == '\n') s++;
-    if (*s) S->f->asmloc = loc; /* an error if this function is needed */
+    if (!strncmp(s, "int3", 4) || !strncmp(s, "int $3", 6)) RCC_op(S, RCC_TRAP, 0, 0, 0, 1);
+    else if (*s && strcmp(s, "nop") && strcmp(s, "pause") && strcmp(s, "yield")) S->f->asmloc = loc;
+}
+
+static void RCC_asmstmt(RCC_State *S) {
+    RCC_Type *e;
+    int64_t n;
+    const char *s;
+    RCC_Node *out[8];
+    int nout = 0, sect;
+    RCC_asmstart(S);
     /* An empty template is a compiler barrier. Inputs tied to an output, as in
        asm("" : "=r"(x) : "0"(y)), act as assignments. */
     for (sect = 0; S->tok.k == ':'; sect++) {
@@ -1592,7 +1643,7 @@ static void RCC_params_in(RCC_State *S, RCC_Decl *d) {
     RCC_Field *p;
     RCC_Decl *v;
     int n = 0, i, j, (*regs)[4];
-    for (p = ft->params; p; p = p->next) n++;
+    for (p = RCC_PARMS(d); p; p = p->next) n++;
     pp = RCC_alloc(S, &S->tmp, (size_t)(n + 1) * sizeof *pp);
     regs = RCC_alloc(S, &S->tmp, (size_t)(n + 1) * sizeof *regs);
     RCC_passret(S, ft->base, &r);
@@ -1603,14 +1654,14 @@ static void RCC_params_in(RCC_State *S, RCC_Decl *d) {
         S->retslot = RCC_newslot(S, 8, 8);
         regs[n][0] = RCC_param(S, RCC_I64, reg, 0xffff, 0);
     }
-    for (p = ft->params, i = 0; p; p = p->next, i++) {
+    for (p = RCC_PARMS(d), i = 0; p; p = p->next, i++) {
         RCC_Type *t = p->ty;
         if (ft->oldstyle && t->kind == RCC_FLOAT) t = &S->types[RCC_DOUBLE];
         RCC_pass(S, t, 0, &ps, &pp[i]);
         for (j = 0; j < pp[i].n; j++) regs[i][j] = RCC_param(S, pp[i].p[j].ty, pp[i].p[j].reg, i, pp[i].p[j].off);
     }
     if (S->retslot) RCC_store(S, RCC_I64, RCC_slotaddr(S, S->retslot), 0, regs[n][0], 0);
-    for (p = ft->params, i = 0; p; p = p->next, i++) {
+    for (p = RCC_PARMS(d), i = 0; p; p = p->next, i++) {
         int64_t sz = RCC_sizeof(S, p->ty);
         int rec = RCC_isrec(p->ty), knrf = ft->oldstyle && p->ty->kind == RCC_FLOAT;
         v = p->d ? p->d : RCC_newdecl(S, RCC_D_LOCAL, p->name, p->ty);
@@ -1636,7 +1687,7 @@ static void RCC_params_in(RCC_State *S, RCC_Decl *d) {
         }
         if (p->name) RCC_bind(S, p->name, v, 0);
     }
-    for (p = ft->params; p; p = p->next) RCC_vmeval(S, p->ty);
+    for (p = RCC_PARMS(d); p; p = p->next) RCC_vmeval(S, p->ty);
     S->f->variadic = ft->variadic;
     S->f->vaoff_gp = ps.gp * 8;
     S->f->vaoff_fp = S->arch == RCC_X64 ? 48 + ps.fp * 16 : ps.fp * 16;

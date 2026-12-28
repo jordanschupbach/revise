@@ -15,15 +15,24 @@ jobs:
       - uses: actions/checkout@v4
       - run: make CC=cc
       - run: make CC=cc test-run test-driver test-api test-link test-bootstrap
-      - run: make CC=cc check-warnings
+      - run: make CC=cc check-warnings check-rxx-warnings
         if: runner.os == 'Linux'
       - name: real projects
         run: |
           sh tests/projects.sh fetch build/projects
           make CC=cc test-projects
+      - name: r++
+        run: |
+          make CC=cc CFLAGS=-O1 r++
+          make CC=cc CFLAGS=-O1 test-rxx
+      - name: real C++ projects
+        if: runner.os == 'Linux'
+        run: |
+          bash tests/cxxprojects.sh fetch build/cxxprojects
+          make CC=cc CFLAGS=-O1 test-rxx-projects
       - name: size
         run: |
-          echo "lines: $(cat src/*.[ch] src/*/*.c | wc -l)" >> "$GITHUB_STEP_SUMMARY"
+          echo "lines: $(cat src/*.[ch] src/*/*.c | wc -l), r++: $(cat rxx/*.[ch] | wc -l) more" >> "$GITHUB_STEP_SUMMARY"
           cc -O2 src/rcc.c -o build/rcc-size && strip build/rcc-size
           echo "stripped: $(wc -c < build/rcc-size) bytes" >> "$GITHUB_STEP_SUMMARY"
   windows:
@@ -39,12 +48,14 @@ jobs:
         run: |
           export RCC_INCLUDE_PATH="$(cygpath -w /mingw64/include)"
           export RCC_LIBRARY_PATH="$(cygpath -w /mingw64/lib);$(cygpath -w "$(dirname "$(gcc -print-libgcc-file-name)")")"
+          export RCC_CXX_INCLUDE_PATH="$(g++ -x c++ -E -v /dev/null 2>&1 | sed -n 's/^ \(.*c++.*\)/\1/p' | while read -r i; do cygpath -w "$i"; done | paste -sd ';')"
           cmd //c "build.bat gcc test"
   nix:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
-      - run: nix build
+      - run: nix build && nix build .#rxx
       - run: nix develop --command make test check-warnings check-sanitize
-      - run: nix develop --command make fuzz
+      - run: nix develop --command make test-rxx check-rxx-warnings check-rxx-sanitize
+      - run: nix develop --command make fuzz fuzz-rxx

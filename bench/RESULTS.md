@@ -9,6 +9,98 @@ Since phase 8, times are the fastest of many interleaved runs instead of the
 mean, because other programs were running on the machine; do not compare them
 too closely with older sections.
 
+# r++ (the C++ compiler, all phases of its plan)
+
+Produced by `make bench-rxx` (see `cxx.sh`), with g++ 16.2 and clang++ 23.1, the same libstdc++
+for all three, and r++ built with `gcc -O2`. `headers` includes 34 headers of the
+standard library, `nlohmann` is a small program with nlohmann/json, `pugixml` and
+`format` are the main sources of pugixml and fmt.
+
+## Size
+
+| | r++ | of which rcc |
+|---|---|---|
+| stripped binary | 970 KiB | 426 KiB |
+| source lines | 32168 | 14198 |
+
+## Compile speed (milliseconds, source to object file)
+
+| input | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| hello | 15.7 | 16.4 | 133.0 | 135.4 | 145.6 | 150.2 |
+| json | 41.9 | 47.0 | 419.7 | 630.1 | 293.6 | 433.0 |
+| headers | 58.5 | 57.2 | 485.8 | 481.9 | 518.1 | 517.8 |
+| pugixml | 40.4 | 58.2 | 747.0 | 3071.2 | 370.2 | 1626.1 |
+| format | 51.6 | 67.1 | 830.7 | 2050.1 | 463.8 | 1287.8 |
+| nlohmann | 114.4 | 135.8 | 1150.1 | 1966.2 | 853.2 | 1391.7 |
+
+## Output speed (milliseconds to run)
+
+| program | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| except | 57.4 | 44.3 | 43.5 | 30.9 | 50.2 | 37.3 |
+| json | 209.0 | 18.6 | 141.6 | 13.8 | 147.6 | 14.9 |
+| map | 106.8 | 37.9 | 98.2 | 36.8 | 93.3 | 27.3 |
+| sort | 111.4 | 28.4 | 47.4 | 28.4 | 55.0 | 25.8 |
+| string | 54.4 | 8.7 | 40.0 | 7.1 | 38.4 | 7.9 |
+| vec3 | 27.3 | 4.1 | 22.1 | 3.6 | 28.9 | 4.5 |
+| virtual | 74.0 | 11.4 | 72.9 | 12.1 | 77.3 | 10.7 |
+
+## Size of the programs (KiB, stripped)
+
+| program | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| except | 5.8 | 5.6 | 14.3 | 14.3 | 14.2 | 14.2 |
+| json | 101.5 | 26.0 | 94.5 | 38.5 | 90.4 | 30.4 |
+| map | 30.4 | 9.8 | 34.3 | 14.3 | 34.3 | 14.2 |
+| sort | 44.8 | 19.8 | 46.3 | 22.2 | 54.2 | 22.2 |
+| string | 46.2 | 14.0 | 46.3 | 18.3 | 46.3 | 18.3 |
+| vec3 | 13.1 | 6.5 | 18.3 | 14.2 | 18.2 | 14.2 |
+| virtual | 20.8 | 6.8 | 30.3 | 14.3 | 30.3 | 14.2 |
+
+In short:
+
+- Compiling at `-O0`, r++ takes 8 to 18 times less time than g++ and 7 to 9 times
+  less than clang++; at `-O2`, 8 to 53 times less than g++ and 9 to 28 times
+  less than clang++. The target was 5 times less than g++ at `-O0`.
+- What it compiles at `-O2` runs as fast as with g++ on `map`, `sort` and
+  `virtual`, and takes 14 to 43% longer on `vec3`, `string`, `json` and `except`.
+- At `-O0` its programs are slower than those of g++: up to 2.4 times on `sort`.
+- Programs are smaller partly because r++'s linker pads less between sections.
+
+# rcc after r++
+
+## Size
+
+| | rcc | TCC |
+|---|---|---|
+| stripped binary | 426 KiB | 391 KiB |
+| source lines | 14198 | not measured |
+
+## Compile speed (milliseconds, source to object file)
+
+| input | rcc | rcc built by itself | rcc -O2 | tcc | gcc -O0 | gcc -O2 | clang -O0 | clang -O2 |
+|---|---|---|---|---|---|---|---|---|
+| rcc itself | 13.8 | 17.5 | 47.7 | 12.5 | 794.4 | 6419.8 | 216.1 | 3937.1 |
+| lua | 17.1 | 21.5 | 37.8 | 17.4 | 739.0 | 4384.8 | 224.4 | 2636.2 |
+| sqlite | 57.3 | 73.8 | 149.5 | 46.3 | 2430.1 | 18019.8 | 662.2 | 10382.2 |
+
+## Output speed (milliseconds to run)
+
+| program | rcc -O0 | rcc -O2 | tcc | gcc -O0 | gcc -O2 | clang -O2 |
+|---|---|---|---|---|---|---|
+| fannkuch | 13.9 | 8.7 | 14.2 | 13.3 | 9.2 | 9.3 |
+| hash | 119.0 | 101.0 | 126.6 | 107.6 | 89.5 | 89.2 |
+| matmul | 239.5 | 44.5 | 240.4 | 239.0 | 20.6 | 34.7 |
+| nbody | 42.7 | 14.6 | 48.2 | 50.0 | 15.1 | 14.6 |
+| vm | 68.9 | 33.2 | 62.1 | 87.7 | 84.7 | 36.5 |
+
+What r++ needed from the shared code, together with the bugs of rcc found on the
+way, made rcc 4% larger (16 KiB). Compile times rose too: by 4 to 5% at `-O0` on
+its own source, which itself is 4% longer, and on SQLite; `-O2` takes 4 to 12%
+longer. `vm` runs in 33 ms instead of 55. The other programs changed by less
+than 8% either way.
+
 # After phase 9 (real projects)
 
 ## Size

@@ -954,7 +954,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         RCC_done(S, v, d);
         return;
     case RCC_SETSP: RCC_xrr(S, 0x89, 1, RCC_src(S, i->a, RCC_RAX), RCC_RSP, 0); return;
-    case RCC_TRAP: RCC_BYTE(0x0f); RCC_BYTE(0x0b); return;
+    case RCC_TRAP: if (i->imm) RCC_BYTE(0xcc); else { RCC_BYTE(0x0f); RCC_BYTE(0x0b); } return;
     case RCC_FENCE: if (!i->imm) { RCC_BYTE(0x0f); RCC_BYTE(0xae); RCC_BYTE(0xf0); } return;
     case RCC_RET: {
         RCC_Mv mv[4];
@@ -983,7 +983,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         RCC_done(S, v, d);
         return;
     }
-    if (op == RCC_JMP) {
+    if (op == RCC_JMP || op == RCC_INVOKE) {
         RCC_x64jmp(S, k->succ[0], next);
     } else if (op == RCC_BR) {
         RCC_x64br(S, i, k->succ[0], k->succ[1], next);

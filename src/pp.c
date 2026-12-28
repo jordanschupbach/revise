@@ -39,6 +39,7 @@ static void RCC_lex_init(RCC_State *S) {
     S->id_defined = RCC_intern(S, "defined");
     S->id_va_args = RCC_intern(S, "__VA_ARGS__");
     S->id_has_include = RCC_intern(S, "__has_include");
+    S->id_has_next = RCC_intern(S, "__has_include_next");
     S->id_has_attr = RCC_intern(S, "__has_attribute");
     S->id_pragma = RCC_intern(S, "_Pragma");
     S->id_has_builtin = RCC_intern(S, "__has_builtin");
@@ -107,7 +108,7 @@ static void RCC_lex(RCC_State *S, RCC_Tok *t) {
     const char *p = S->p, *s;
     const uint8_t *cls = S->cls;
     RCC_File *f = S->inc[S->ninc - 1].f;
-    int c, k, fl = S->bol ? RCC_F_BOL : 0;
+    int c, k, len = 0, fl = S->bol ? RCC_F_BOL : 0;
     S->bol = 0;
 again:
     while (*p == ' ' || *p == '\t') { p++; fl |= RCC_F_SPACE; }
@@ -116,6 +117,8 @@ again:
     if (cls[c] & RCC_C_ID) {
         uint32_t h = RCC_HASH(RCC_HASH0, c);
         while (cls[(uint8_t)*p] & (RCC_C_ID | RCC_C_DIG)) { h = RCC_HASH(h, *p); p++; }
+        if (*p == '"' && p[-1] == 'R' && p - s <= 3 && (len = RCC_EXT_LEX(S, t, s, &p)) != 0) goto done; /* raw string */
+        if (RCC_CXX(S) && s > f->buf && (s[-1] == '"' || s[-1] == '\'') && !(fl & RCC_F_SPACE)) fl |= RCC_F_GLUE; /* literal suffix */
         if ((*p == '"' || *p == '\'') && p - s <= 2 && (c == 'L' || c == 'u' || c == 'U')) {
             if (p - s == 1 || (s[1] == '8' && c == 'u')) { c = (uint8_t)*p++; goto quote; }
         }
@@ -152,6 +155,7 @@ again:
         break;
     case '.':
         if (p[0] == '.' && p[1] == '.') { p += 2; k = RCC_T_ELLIPSIS; break; }
+        if (RCC_CXX(S) && *p == '*') { p++; k = RCC_T_DOTSTAR; break; }
         if (!(cls[(uint8_t)*p] & RCC_C_DIG)) break;
         /* fall through */
     case '0': case '1': case '2': case '3': case '4':
@@ -159,8 +163,12 @@ again:
         for (;; p++) {
             c = (uint8_t)*p;
             if ((c == 'e' || c == 'E' || c == 'p' || c == 'P') && (p[1] == '+' || p[1] == '-')) p++;
-            else if (!(cls[c] & (RCC_C_ID | RCC_C_DIG)) && c != '.') break;
+            else if (!(cls[c] & (RCC_C_ID | RCC_C_DIG)) && c != '.') {
+                if (!RCC_CXX(S) || c != '\'' || !(cls[(uint8_t)p[1]] & (RCC_C_ID | RCC_C_DIG))) break;
+                fl |= RCC_F_GLUE; /* digit separator */
+            }
         }
+        if (fl & RCC_F_GLUE && (len = RCC_EXT_LEX(S, t, s, &p)) != 0) goto done;
         k = RCC_T_NUM;
         break;
     case '"': case '\'':
@@ -182,11 +190,12 @@ again:
     case '<':
         if (*p == '<') { p++; k = RCC_T_SHL; if (*p == '=') { p++; k = RCC_T_SHLA; } }
         else if (*p == '=') { p++; k = RCC_T_LE; }
-        else if (*p == ':') { p++; k = '['; }
+        else if (*p == ':' && !(RCC_CXX(S) && p[1] == ':' && p[2] != ':' && p[2] != '>')) { p++; k = '['; }
         else if (*p == '%') { p++; k = '{'; }
         break;
     case '>':
-        if (*p == '>') { p++; k = RCC_T_SHR; if (*p == '=') { p++; k = RCC_T_SHRA; } }
+        if (RCC_CXX(S) && s > f->buf && s[-1] == '>' && !(fl & RCC_F_SPACE)) fl |= RCC_F_GLUE;
+        if (*p == '>' && (!RCC_CXX(S) || S->inif)) { p++; k = RCC_T_SHR; if (*p == '=') { p++; k = RCC_T_SHRA; } }
         else if (*p == '=') { p++; k = RCC_T_GE; }
         break;
     case '%':
@@ -194,7 +203,10 @@ again:
         else if (*p == '>') { p++; k = '}'; }
         else if (*p == ':') { p++; k = '#'; if (p[0] == '%' && p[1] == ':') { p += 2; k = RCC_T_PASTE; } }
         break;
-    case ':': if (*p == '>') { p++; k = ']'; } break;
+    case ':':
+        if (*p == '>') { p++; k = ']'; }
+        else if (RCC_CXX(S) && *p == ':') { p++; k = RCC_T_SCOPE; }
+        break;
     case '=': if (*p == '=') { p++; k = RCC_T_EQ; } break;
     case '!': if (*p == '=') { p++; k = RCC_T_NE; } break;
     case '*': if (*p == '=') { p++; k = RCC_T_MULA; } break;
@@ -206,7 +218,7 @@ again:
         break;
     case '-':
         if (*p == '-') { p++; k = RCC_T_DEC; }
-        else if (*p == '>') { p++; k = RCC_T_ARROW; }
+        else if (*p == '>') { p++; k = RCC_T_ARROW; if (RCC_CXX(S) && *p == '*') { p++; k = RCC_T_ARROWSTAR; } }
         else if (*p == '=') { p++; k = RCC_T_SUBA; }
         break;
     case '&':
@@ -228,7 +240,7 @@ again:
 done:
     t->fl = (uint16_t)fl;
     t->loc = f->base + (uint32_t)(s - f->buf);
-    t->len = (int)(p - s);
+    t->len = len ? len : (int)(p - s);
     S->p = p;
 }
 
@@ -239,6 +251,9 @@ static int RCC_spell(const RCC_Tok *t, const char **s) {
     if (k == RCC_T_NUM || k == RCC_T_STR || k == RCC_T_CHR || k == RCC_T_OTHER) { *s = t->u.s; return t->len; }
     if (k > 32 && k < 127) { *s = ascii + k - 33; return 1; }
     if (k == RCC_T_ELLIPSIS) { *s = "..."; return 3; }
+    if (k == RCC_T_SCOPE) { *s = "::"; return 2; }
+    if (k == RCC_T_DOTSTAR) { *s = ".*"; return 2; }
+    if (k == RCC_T_ARROWSTAR) { *s = "->*"; return 3; }
     if (k == RCC_T_PASTE) { *s = "##"; return 2; }
     if (k == RCC_T_SHLA) { *s = "<<="; return 3; }
     if (k == RCC_T_SHRA) { *s = ">>="; return 3; }
@@ -522,7 +537,7 @@ static int RCC_expand(RCC_State *S, RCC_Tok *t) {
         }
         for (j = 0; j < n; j++) {
             x = out[j];
-            if (!j) x.fl = (uint16_t)((x.fl & RCC_F_NOEXP) | (b->fl & RCC_F_SPACE));
+            if (!j) x.fl = (uint16_t)((x.fl & (RCC_F_NOEXP | RCC_F_GLUE)) | (b->fl & RCC_F_SPACE));
             if (!j && pasted && S->ntv > base) RCC_paste(S, &S->tv[S->ntv - 1], &x);
             else RCC_pushtok(S, &x);
         }
@@ -579,20 +594,20 @@ static int RCC_if_operator(RCC_State *S, RCC_Tok *t) {
         paren = x.k == '(';
         if (paren) RCC_rawtok(S, &x);
         if (x.k != RCC_T_ID) RCC_error(S, t->loc, "expected a name after 'defined'");
-        v = x.u.id->macro || x.u.id == S->id_has_include || x.u.id == S->id_has_attr || x.u.id == S->id_has_builtin;
+        v = x.u.id->macro || x.u.id == S->id_has_include || x.u.id == S->id_has_next || x.u.id == S->id_has_attr || x.u.id == S->id_has_builtin;
         if (paren) RCC_rawtok(S, &x);
-    } else if (y == S->id_has_include) {
+    } else if (y == S->id_has_include || y == S->id_has_next) {
         const char *name;
         int q, n;
         RCC_rawtok(S, &x);
         n = RCC_header_name(S, &name, &q);
-        v = RCC_include(S, t->loc, name, n, q, 0, 1);
+        v = RCC_include(S, t->loc, name, n, q, y == S->id_has_next, 1);
         RCC_rawtok(S, &x);
     } else if (y == S->id_has_attr || y == S->id_has_builtin) {
         RCC_rawtok(S, &x);
         RCC_rawtok(S, &x);
-        if (y == S->id_has_builtin && x.k == RCC_T_ID) v = RCC_find_builtin(x.u.id) != 0;
-        RCC_rawtok(S, &x);
+        if (y == S->id_has_builtin && x.k == RCC_T_ID) v = RCC_find_builtin(x.u.id) != 0 || RCC_EXT_BUILTIN(S, x.u.id);
+        while (x.k != ')' && x.k != RCC_T_EOF) RCC_rawtok(S, &x);
     } else {
         return 0;
     }
@@ -616,7 +631,7 @@ static void RCC_pragma_op(RCC_State *S) {
     const char *p;
     char *b;
     RCC_rawtok(S, &t);
-    if (t.k == '(') RCC_rawtok(S, &t);
+    if (t.k == '(') RCC_pp(S, &t); /* it may come from a macro */
     if (t.k != RCC_T_STR) RCC_error(S, t.loc, "expected a string in _Pragma");
     b = RCC_alloc(S, &S->perm, (size_t)t.len + 1);
     for (i = 1; i < t.len - 1; i++) {
@@ -1087,7 +1102,7 @@ static void RCC_directive(RCC_State *S) {
             RCC_lex(S, &t);
             if (t.k != RCC_T_ID) RCC_error(S, loc, "expected a macro name");
             v = (t.u.id->macro != NULL) == (d[2] == 'd');
-            if (t.u.id == S->id_has_include || t.u.id == S->id_has_attr || t.u.id == S->id_has_builtin) v = d[2] == 'd';
+            if (t.u.id == S->id_has_include || t.u.id == S->id_has_next || t.u.id == S->id_has_attr || t.u.id == S->id_has_builtin) v = d[2] == 'd';
             if (d[2] == 'n' && !guard0) { in->gs = 1; in->guard = t.u.id; }
         } else {
             v = RCC_eval_if(S);
@@ -1255,7 +1270,7 @@ static const char RCC_predef[] =
     "#define __STDC_NO_THREADS__ 1\n#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
     "#define __GNUC__ 4\n#define __GNUC_PATCHLEVEL__ 1\n"
     "#define __CHAR_BIT__ 8\n#define __SCHAR_MAX__ 127\n#define __SHRT_MAX__ 32767\n"
-    "#define __INT_MAX__ 2147483647\n#define __LONG_LONG_MAX__ 9223372036854775807LL\n"
+    "#define __INTMAX_MAX__ 9223372036854775807L\n#define __UINTMAX_MAX__ 18446744073709551615UL\n#define __INT_MAX__ 2147483647\n#define __LONG_LONG_MAX__ 9223372036854775807LL\n"
     "#define __SIZEOF_SHORT__ 2\n#define __SIZEOF_INT__ 4\n#define __SIZEOF_LONG_LONG__ 8\n"
     "#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_SIZE_T__ 8\n#define __SIZEOF_PTRDIFF_T__ 8\n"
     "#define __SIZEOF_FLOAT__ 4\n#define __SIZEOF_DOUBLE__ 8\n"
@@ -1279,9 +1294,9 @@ static const char *const RCC_headers[][2] = {
      "#define _RCC_STDDEF_H\n#define offsetof(t, m) __builtin_offsetof(t, m)\ntypedef long double max_align_t;\n#endif\n"
      "#ifndef _SIZE_T_DEFINED\n#define _SIZE_T_DEFINED\ntypedef __SIZE_TYPE__ size_t;\n#endif\n"
      "#ifndef _PTRDIFF_T_DEFINED\n#define _PTRDIFF_T_DEFINED\ntypedef __PTRDIFF_TYPE__ ptrdiff_t;\n#endif\n"
-     "#ifndef _WCHAR_T_DEFINED\n#define _WCHAR_T_DEFINED\ntypedef __WCHAR_TYPE__ wchar_t;\n#endif\n"
-     "#undef NULL\n#define NULL ((void *)0)\n#endif\n"
-     "#if defined __need_wint_t || defined _WIN32\n#ifndef _WINT_T\n#define _WINT_T\ntypedef __WINT_TYPE__ wint_t;\n#endif\n#endif\n"
+     "#ifndef _WCHAR_T_DEFINED\n#define _WCHAR_T_DEFINED\n#ifndef __cplusplus\ntypedef __WCHAR_TYPE__ wchar_t;\n#endif\n#endif\n"
+     "#undef NULL\n#ifdef __cplusplus\n#define NULL __null\n#else\n#define NULL ((void *)0)\n#endif\n#endif\n"
+     "#if defined __need_wint_t || defined _WIN32\n#ifndef _WINT_T\n#define _WINT_T\ntypedef __WINT_TYPE__ wint_t;\n#ifdef _WIN32\ntypedef unsigned short wctype_t;\n#endif\n#endif\n#endif\n"
      "#undef __need_size_t\n#undef __need_ptrdiff_t\n#undef __need_wchar_t\n#undef __need_NULL\n#undef __need_wint_t\n#endif\n"},
     {"stdarg.h",
      "#ifndef __GNUC_VA_LIST\n#define __GNUC_VA_LIST\ntypedef __builtin_va_list __gnuc_va_list;\n#endif\n"
@@ -1364,6 +1379,7 @@ static void RCC_target_defs(RCC_State *S, RCC_Buf *b) {
     RCC_puts(S, b, S->os == RCC_WINDOWS ? "#define __GNUC_MINOR__ 3\n" : "#define __GNUC_MINOR__ 2\n");
     if (S->opt) RCC_puts(S, b, "#define __OPTIMIZE__ 1\n#define __NO_MATH_ERRNO__ 1\n"); else RCC_puts(S, b, "#define __NO_INLINE__ 1\n");
     if (S->pic) RCC_puts(S, b, "#define __PIC__ 2\n#define __pic__ 2\n");
+    RCC_EXT_DEFS(S, b)
     if (S->defs.n) RCC_put(S, b, S->defs.p, S->defs.n);
 }
 

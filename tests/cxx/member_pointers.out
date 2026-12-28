@@ -1,0 +1,9 @@
+first: set null, 0 1, 0 1
+same: set set, 1 0, 0 0
+virtual: set set, 0 1, 0 0
+mixed: set set, 0 1, 0 0
+nulls: null null, 1 0, 1 1
+53 11 21 63 42 -1 63 42 
+0 63 0
+53 11 63
+1 2 3 4

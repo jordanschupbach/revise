@@ -21,6 +21,7 @@ static uint32_t RCC_machsec(const RCC_Sec *s, int i, char *seg, char *sect) {
     else { strcpy(seg, s->flags & RCC_S_WRITE ? "__DATA" : "__TEXT"); c = s->name; }
     n = strcspn(c, ",");
     memcpy(sect, c, n < 16 ? n : 16);
+    if (!strncmp(sect, "__eh_frame", 16)) return 0x6800000b;
     return !strncmp(sect, "__thread_vars", 16) ? 0x13 : s->flags & RCC_S_EXEC ? 0x80000400 : s->flags & RCC_S_BSS ? 1 : 0;
 }
 
@@ -146,12 +147,17 @@ static void RCC_symcmds(RCC_State *S, RCC_Buf *o, uint64_t symoff, const int *cn
 static void RCC_macho_object(RCC_State *S, const char *path) {
     static const struct { uint8_t from, to, pcrel, len; } map[] = {
         {RCC_R_ABS64, 0, 0, 3}, {RCC_R_TPOFF64, 0, 0, 3}, {RCC_R_CALL26, 2, 1, 2}, {RCC_R_PAGE21, 3, 1, 2}, {RCC_R_LO12, 4, 0, 2},
-        {RCC_R_GOTPAGE21, 5, 1, 2}, {RCC_R_GOTLO12, 6, 0, 2}, {RCC_R_TLVPAGE21, 8, 1, 2}, {RCC_R_TLVLO12, 9, 0, 2}};
+        {RCC_R_GOTPAGE21, 5, 1, 2}, {RCC_R_GOTLO12, 6, 0, 2}, {RCC_R_TLVPAGE21, 8, 1, 2}, {RCC_R_TLVLO12, 9, 0, 2}, {RCC_R_GOTPC, 7, 1, 2}, {RCC_R_PC32, 0, 0, 2}, {RCC_R_PC64, 0, 0, 3}};
+    enum { NMAP = sizeof map / sizeof *map };
     RCC_Buf o = {0}, sym = {0}, str = {0}, rel = {0};
-    int i, j, k, n = 0, cnt[3], cmds;
+    int i, j, k, n = 0, cnt[3], cmds, *start_of = RCC_alloc(S, &S->perm, (size_t)S->nsec * sizeof *start_of); /* symbols that distances are measured from */
     uint64_t addr = 0, off, start, relstart[2];
     RCC_tlvs(S);
-    for (i = 1; i < S->nsec; i++) if (S->sec[i].d.n) S->sec[i].osec = ++n;
+    for (i = 1; i < S->nsec; i++) {
+        if (S->sec[i].d.n) S->sec[i].osec = ++n;
+        for (j = 0; j < S->sec[i].nrel && !start_of[i]; j++)
+            if (S->sec[i].rel[j].type == RCC_R_PC32 || S->sec[i].rel[j].type == RCC_R_PC64) { start_of[i] = RCC_newsym(S, "", i, 0, 0, RCC_LOCAL, 0); S->lsym[start_of[i]].refd = 1; }
+    }
     cmds = 72 + 80 * n + 24 + 24 + 80;
     start = off = RCC_ALIGN(32 + (uint64_t)cmds, (uint64_t)16);
     for (k = 0; k < 2; k++) { /* zero-filled sections come last */
@@ -175,9 +181,13 @@ static void RCC_macho_object(RCC_State *S, const char *path) {
         for (j = 0; j < s->nrel; j++) {
             RCC_Rel *r = &s->rel[j];
             uint32_t w = (uint32_t)S->lsym[r->sym].out;
-            for (k = 0; k < 9 && map[k].from != r->type; k++) {}
-            if (k == 9) RCC_error(S, 0, "a relocation cannot be written to a Mach-O file");
-            if (map[k].len == 3) RCC_wr(s->d.p + r->off, (uint64_t)r->add, 8);
+            for (k = 0; k < NMAP && map[k].from != r->type; k++) {}
+            if (k == NMAP) RCC_error(S, 0, "a relocation cannot be written to a Mach-O file");
+            if (r->type == RCC_R_PC32 || r->type == RCC_R_PC64) { /* a difference of two symbols */
+                RCC_wr(s->d.p + r->off, (uint64_t)r->add - r->off, 1 << map[k].len);
+                RCC_putint(S, &rel, r->off, 4);
+                RCC_putint(S, &rel, (uint32_t)S->lsym[start_of[i]].out | (uint32_t)map[k].len << 25 | 1u << 27 | 1u << 28, 4);
+            } else if (map[k].len == 3) RCC_wr(s->d.p + r->off, (uint64_t)r->add, 8);
             else if (r->add) { /* the addend is an entry of its own */
                 if (r->add >= 1 << 23 || r->add < -(1 << 23)) RCC_error(S, 0, "offset from '%s' is too large", S->lsym[r->sym].name);
                 RCC_putint(S, &rel, r->off, 4);
@@ -253,7 +263,7 @@ static void RCC_loadmacho(RCC_State *S, const char *path, char *d, size_t n) {
         off = (uint32_t)RCC_rd(h + 48, 4);
         size = RCC_rd(h + 40, 8);
         al = 1 << RCC_rd(h + 52, 4);
-        if (!strncmp(h + 16, "__DWARF", 16) || !strncmp(h + 16, "__LD", 16) || !strncmp(h, "__eh_frame", 16)) continue;
+        if (!strncmp(h + 16, "__DWARF", 16) || !strncmp(h + 16, "__LD", 16)) continue;
         f = !strncmp(h + 16, "__TEXT", 16) ? fl & 0x80000400 ? RCC_S_EXEC : 0 : RCC_S_WRITE;
         if (type == 1 || type == 12) f |= RCC_S_BSS;
         if (type == 0x11) to[i] = RCC_TDATA;
@@ -304,10 +314,13 @@ static void RCC_loadmacho(RCC_State *S, const char *path, char *d, size_t n) {
             y->refd = 1;
         }
     }
+/* where symbol k is in this file, even if another file's weak definition won */
+#define RCC_HERE(k) ((p[16 * (k) + 4] & 14) == RCC_MO_SECT && !(p[16 * (k) + 4] & 0xe0) ? (uint8_t)p[16 * (k) + 5] : 0)
     for (i = 1; i <= nsec; i++) {
         const char *r, *e;
         int64_t add = 0;
         h = RCC_SECT(i);
+        RCC_EXT_COMPACT(S, d, h, p, seg, sym, ssym)
         r = d + RCC_rd(h + 56, 4);
         e = r + 8 * RCC_rd(h + 60, 4);
         if (!to[i]) continue;
@@ -325,7 +338,11 @@ static void RCC_loadmacho(RCC_State *S, const char *path, char *d, size_t n) {
                 num = RCC_rd(r + 4, 4) & 0xffffff;
                 add = len == 8 ? (int64_t)RCC_rd(at, 8) : (int32_t)RCC_rd(at, 4);
                 if (y->sec != to[i] || len < 4 || !(RCC_rd(r + 4, 4) >> 27 & 1) || num >= nsym) RCC_error(S, 0, "%s: unsupported relocation", path);
-                RCC_addrel(S, to[i], off, len == 8 ? RCC_R_PC64 : RCC_R_PC32, sym[num], add + (int64_t)(off - y->val));
+                add += (int64_t)(off - y->val);
+                if ((k = (uint32_t)RCC_HERE(num)) != 0) RCC_addrel(S, to[i], off, len == 8 ? RCC_R_PC64 : RCC_R_PC32, ssym[k], add + (int64_t)(RCC_rd(p + 16 * num + 8, 8) - RCC_rd(RCC_SECT(k) + 32, 8)));
+                else RCC_addrel(S, to[i], off, len == 8 ? RCC_R_PC64 : RCC_R_PC32, sym[num], add);
+            } else if (t == 7 && w >> 24 & 1) {
+                RCC_addrel(S, to[i], off, RCC_R_GOTPC, target, 0); /* what is there now means nothing */
             } else {
                 int ty = t < 10 ? map[t] : 0;
                 if (!ty || (!t && (w >> 25 & 3) != 3)) RCC_error(S, 0, "%s: unsupported relocation type %d", path, (int)t);
@@ -343,6 +360,7 @@ static void RCC_loadmacho(RCC_State *S, const char *path, char *d, size_t n) {
             add = 0;
         }
     }
+#undef RCC_HERE
 #undef RCC_SECT
 }
 
@@ -583,9 +601,10 @@ static void RCC_macho_exe(RCC_State *S, const char *path) {
     RCC_Export *v;
     S->pie = 1;
     for (p = path; *p; p++) if (*p == '/') id = p + 1;
-    if (!S->nostdlib) RCC_loadopt(S, "libSystem.tbd");
+    if (!S->nostdlib) { RCC_EXT_LIBS(S) RCC_loadopt(S, "libSystem.tbd"); }
     RCC_commons(S);
     RCC_tlvs(S);
+    RCC_EXT_REGISTER(S, -1)
     RCC_boundaries(S);
     RCC_special(S, "___dso_handle", RCC_SEC_ABS, base);
     RCC_special(S, "__mh_execute_header", RCC_SEC_ABS, base);

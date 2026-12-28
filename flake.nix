@@ -18,42 +18,55 @@
         onX64Linux = lib.optionals (system == "x86_64-linux");
         arm = pkgs.pkgsCross.aarch64-multiplatform;
         win = pkgs.pkgsCross.mingw-msvcrt-x86_64;
-      in
-      {
-        # The compiler itself, finding the C library in the Nix store.
-        packages.default = stdenv.mkDerivation {
-          pname = "rcc";
+        # the C++ library of gcc
+        cxxlib = "${lib.getLib stdenv.cc.cc}/lib";
+        cxxinc =
+          let
+            dir = "${stdenv.cc.cc}/include/c++/${stdenv.cc.cc.version}";
+          in
+          "${dir}:${dir}/${stdenv.hostPlatform.config}:${dir}/backward";
+        # A compiler, finding the C library in the Nix store.
+        mk = name: main: header: dirs: flags: stdenv.mkDerivation {
+          pname = name;
           version = "0.1.0";
           src = lib.fileset.toSource {
             root = ./.;
-            fileset = lib.fileset.unions [ ./src ./tools ];
+            fileset = lib.fileset.unions ([ ./src ./tools ] ++ dirs);
           };
           buildPhase = ''
             runHook preBuild
-            $CC -std=c99 -O2 src/rcc.c -o rcc ${
+            $CC -std=c99 -O2 ${main} -o ${name} ${flags} ${
               lib.optionalString stdenv.hostPlatform.isLinux ''
                 '-DRCC_DEFAULT_INCLUDE="${lib.getDev stdenv.cc.libc}/include"' \
-                '-DRCC_DEFAULT_LIBRARY="${lib.getLib stdenv.cc.libc}/lib"' \
+                '-DRCC_DEFAULT_LIBRARY="${lib.getLib stdenv.cc.libc}/lib${lib.optionalString (dirs != [ ]) ":${cxxlib}"}"' \
                 '-DRCC_DEFAULT_LINKER="${stdenv.cc.bintools.dynamicLinker}"'
               ''
             }
-            $CC tools/amalgamate.c -o amalgamate && ./amalgamate rcc.h src
+            $CC tools/amalgamate.c -o amalgamate && ./amalgamate ${header} ${name} src/rcc.h ${main}
             runHook postBuild
           '';
           installPhase = ''
             runHook preInstall
-            install -Dm755 rcc $out/bin/rcc
-            install -Dm644 rcc.h $out/include/rcc.h
+            install -Dm755 ${name} $out/bin/${name}
+            install -Dm644 ${header} $out/include/${header}
             runHook postInstall
           '';
-          meta.mainProgram = "rcc";
+          meta.mainProgram = name;
         };
+      in
+      {
+        packages.default = mk "rcc" "src/rcc.c" "rcc.h" [ ] "";
+        packages.rxx = mk "r++" "rxx/rxx.c" "rxx.h" [ ./rxx ] (
+          lib.optionalString stdenv.hostPlatform.isLinux
+            "'-DRCC_DEFAULT_CXX_INCLUDE=\"${cxxinc}\"' '-DRCC_DEFAULT_RPATH=\"${cxxlib}\"'"
+        );
         devShells.default = pkgs.mkShell (
           {
             packages = [
               pkgs.gnumake
               # clang without its wrapper hooks, so that `cc` stays gcc
               (pkgs.writeShellScriptBin "clang" ''exec ${pkgs.clang}/bin/clang "$@"'')
+              (pkgs.writeShellScriptBin "clang++" ''exec ${pkgs.clang}/bin/clang++ "$@"'')
             ]
             ++ onLinux [
               pkgs.tinycc
@@ -73,7 +86,9 @@
           // lib.optionalAttrs stdenv.hostPlatform.isLinux {
             # Where rcc finds the C library, since NixOS has no /usr/include.
             RCC_INCLUDE_PATH = "${lib.getDev stdenv.cc.libc}/include";
-            RCC_LIBRARY_PATH = "${lib.getLib stdenv.cc.libc}/lib";
+            RCC_LIBRARY_PATH = "${lib.getLib stdenv.cc.libc}/lib:${cxxlib}";
+            RCC_CXX_INCLUDE_PATH = cxxinc;
+            RCC_RPATH = cxxlib; # programs find libstdc++ there
             RCC_DYNAMIC_LINKER = stdenv.cc.bintools.dynamicLinker;
             RCC_STATIC_LIBC = "${lib.getOutput "static" stdenv.cc.libc}/lib:${stdenv.cc.cc}/lib/gcc/${stdenv.hostPlatform.config}/${stdenv.cc.cc.version}"; # for the test of -static
           }

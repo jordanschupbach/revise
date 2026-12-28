@@ -113,7 +113,8 @@ static int RCC_genload(RCC_State *S, RCC_Adr a, const RCC_Type *t) {
 static void RCC_copy(RCC_State *S, RCC_Adr d, RCC_Adr s, int64_t size, int vol) {
     int64_t o = 0;
     int k;
-    if (size <= 32 || (size <= 64 && S->opt)) { /* loads and stores, which the optimizer can see through */
+    if (!size) return;
+    if (size <= 32 && (!S->opt || vol)) {
         static const uint8_t mt[] = {RCC_U8, RCC_U16, RCC_I32, RCC_I64};
         for (k = 3; k >= 0; k--)
             for (; size - o >= 1 << k; o += 1 << k)
@@ -133,7 +134,7 @@ static int RCC_genstore(RCC_State *S, RCC_Adr a, const RCC_Type *t, int v) {
     int mt, ty, x;
     uint64_t mask;
     if (t->kind >= RCC_ARRAY) {
-        RCC_copy(S, a, RCC_adr(v, 0), RCC_sizeof(S, t), a.vol);
+        RCC_copy(S, a, RCC_adr(v, 0), RCC_EXT_COPYSIZE(S, t), a.vol);
         return v;
     }
     mt = RCC_memty(S, t);
@@ -156,12 +157,14 @@ static int RCC_symaddr(RCC_State *S, int link, int64_t off) { return RCC_leaf(S,
 
 static RCC_Adr RCC_declref(RCC_State *S, RCC_Decl *d) {
     if (d->kind == RCC_D_LOCAL) {
+        RCC_EXT_LOCAL(S, d)
         if (d->vla) return RCC_adr(RCC_load(S, RCC_I64, RCC_slotaddr(S, d->slot), 0, 0), 0);
         return RCC_adr(RCC_slotaddr(S, d->slot), 0);
     }
     if (d->dllimport && d->kind == RCC_D_VAR && !d->defined && S->os == RCC_WINDOWS)
         return RCC_adr(RCC_load(S, RCC_I64, RCC_symaddr(S, RCC_global(S, RCC_fmt(S, "__imp_%s", d->name->name)), 0), 0, 0), 0);
     if (d->tls) {
+        RCC_EXT_TLS(S, d)
         return RCC_adr(RCC_op(S, RCC_TLSADDR, RCC_I64, RCC_symaddr(S, RCC_link(S, d), 0), 0, 0), 0);
     }
     if (d->leaffn != S->fnid) { d->leaffn = S->fnid; d->leaf = RCC_symaddr(S, RCC_link(S, d), 0); }
@@ -209,6 +212,7 @@ static RCC_Adr RCC_genaddr(RCC_State *S, RCC_Node *n) {
         a = RCC_genaddr(S, n->b);
         break;
     default:
+        if (RCC_EXT_ADDR(S, n, &a)) break;
         if (n->ty->kind < RCC_ARRAY) RCC_error(S, n->loc, "expression is not an lvalue");
         a = RCC_adr(RCC_gen(S, n), 0);
     }
@@ -225,18 +229,21 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
     RCC_Pass r;
     RCC_Ins t;
     int i, j, slot = 0, v, first, cnt = 0;
-    int recs[80][4], nrec = 0;
+    int recs[80][4], nrec = 0, dest = S->calldest;
+    S->calldest = 0;
     RCC_passret(S, ret, &r);
     memset(&t, 0, sizeof t);
     t.op = RCC_CALL;
     f->hascall = 1;
-    if (RCC_isrec(ret) || r.ref) {
+    if (r.ref && dest) {
+        slot = -1;
+    } else if (RCC_isrec(ret) || r.ref) {
         slot = RCC_newslot(S, RCC_ALIGN(RCC_sizeof(S, ret) + !RCC_sizeof(S, ret), (int64_t)8), RCC_alignof(S, ret) < 8 ? 8 : RCC_alignof(S, ret));
         f = S->f;
         f->slot[slot].used = 1;
     }
     if (r.ref) {
-        recs[nrec][0] = RCC_slotaddr(S, slot);
+        recs[nrec][0] = slot < 0 ? dest : RCC_slotaddr(S, slot);
         recs[nrec][1] = RCC_sretreg(S);
         if (recs[nrec][1] < 0) recs[nrec][1] = S->os == RCC_WINDOWS ? 1 : 7;
         recs[nrec][2] = RCC_I64;
@@ -246,7 +253,9 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
     for (i = 0; i < n; i++) {
         RCC_Pass *p = &g[i].p;
         int mt = RCC_isrec(g[i].ty) ? 0 : RCC_memty(S, g[i].ty);
-        if (p->ref) { /* the callee gets a pointer to a copy it may modify */
+        if (p->ref && RCC_isrec(g[i].ty) && g[i].ty->rec->byref) { /* the value is its address already */
+            mt = RCC_I64;
+        } else if (p->ref) { /* the callee gets a pointer to a copy it may modify */
             int64_t sz = RCC_sizeof(S, g[i].ty);
             int c = RCC_newslot(S, RCC_ALIGN(sz, (int64_t)16), 16);
             if (mt) RCC_store(S, mt, RCC_slotaddr(S, c), 0, g[i].v, 0);
@@ -308,7 +317,7 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
         RCC_use(S, recs[i][0]);
         cnt++;
     }
-    if (slot) {
+    if (slot > 0) {
         for (i = 0; i < r.n; i++) RCC_newarg(S, 0, r.p[i].reg, r.p[i].ty, r.p[i].off);
         RCC_newarg(S, 0, -1, 0, 0);
         t.imm = slot + 1;
@@ -322,7 +331,9 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
     if (noret) t.fl |= RCC_NORET;
     if (!slot && ret->kind != RCC_VOID) t.ty = (uint8_t)RCC_irty(S, ret);
     v = RCC_raw(S, &t);
+    RCC_EXT_CALLED(S, noret);
     if (noret) { t.op = RCC_RET; t.a = t.b = t.c = 0; t.ty = 0; RCC_raw(S, &t); S->cur = 0; }
+    if (slot < 0) return dest;
     if (slot) return RCC_isrec(ret) ? RCC_slotaddr(S, slot) : RCC_load(S, RCC_memty(S, ret), RCC_slotaddr(S, slot), 0, 0);
     /* small results may have garbage in their upper bits */
     if (RCC_isint(ret) && RCC_sizeof(S, ret) < 4) v = RCC_intext(S, v, RCC_memty(S, ret));
@@ -354,7 +365,8 @@ static int RCC_gencall(RCC_State *S, RCC_Node *n) {
     RCC_Pass r;
     RCC_Node *a;
     RCC_Field *p = ft->params;
-    int cnt = 0, i, callee = 0, v;
+    int cnt = 0, i, callee = 0, v, dest = S->calldest;
+    S->calldest = 0; /* not for the calls in the arguments */
     for (a = n->b; a; a = a->next) cnt++;
     if (cnt > 16) g = RCC_alloc(S, &S->tmp, (size_t)cnt * sizeof *g);
     if (!d) callee = RCC_gen(S, n->a);
@@ -362,7 +374,7 @@ static int RCC_gencall(RCC_State *S, RCC_Node *n) {
         g[i].ty = a->ty;
         g[i].v = RCC_gen(S, a);
         /* a record argument that is an lvalue could change before the call */
-        if (RCC_isrec(a->ty) && a->next && a->op != RCC_N_CALL) {
+        if (RCC_isrec(a->ty) && a->next && a->op != RCC_N_CALL && !a->ty->rec->byref) {
             int64_t sz = RCC_sizeof(S, a->ty);
             int s = RCC_newslot(S, sz, RCC_alignof(S, a->ty));
             RCC_copy(S, RCC_adr(RCC_slotaddr(S, s), 0), RCC_adr(g[i].v, 0), sz, 0);
@@ -385,6 +397,7 @@ static int RCC_gencall(RCC_State *S, RCC_Node *n) {
         if (p) p = p->next;
     }
     if (S->os == RCC_WINDOWS && ps.stk < 32) ps.stk = 32;
+    S->calldest = dest;
     return RCC_docall(S, callee, ft->base, ft->variadic || ft->oldstyle, g, cnt, &ps, ft->noret);
 }
 
@@ -431,6 +444,7 @@ static int RCC_genvaarg(RCC_State *S, int ap, RCC_Type *t) {
     }
     RCC_pass(S, t, 0, &ps, &ps1);
     for (i = 0; i < ps1.n; i++) if (ps1.p[i].reg >= 32) fp++; else gp++;
+    if (!ps1.n && ps1.stack < 0) step = 0; /* empty */
     res = RCC_slotaddr(S, RCC_newslot(S, 8, 8));
     stk = RCC_newblk(S);
     end = RCC_newblk(S);
@@ -598,6 +612,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
     case RCC_N_CONST: return RCC_iconst(S, RCC_irty(S, n->ty), n->u.i);
     case RCC_N_FCONST: return RCC_fconst(S, n->ty, *n->u.f);
     case RCC_N_VAR: case RCC_N_DEREF: case RCC_N_MEMBER: case RCC_N_SLOT:
+        RCC_EXT_LOAD(S, n)
         a = RCC_genaddr(S, n);
         if (n->ty->kind == RCC_VOID) return 0;
         return RCC_genload(S, a, n->ty);
@@ -616,9 +631,8 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
             RCC_genstore(S, a, n->ty, v);
             return RCC_adrval(S, a);
         }
-        /* evaluate simple targets last, so that no address stays live */
-        if (n->a->op == RCC_N_VAR) { v = RCC_gen(S, n->b); a = RCC_genaddr(S, n->a); }
-        else { a = RCC_genaddr(S, n->a); v = RCC_gen(S, n->b); }
+        v = RCC_gen(S, n->b); /* first, as C++ wants it */
+        a = RCC_genaddr(S, n->a);
         return RCC_genstore(S, a, n->ty, v);
     case RCC_N_ASGOP: case RCC_N_POSTOP: { /* c is the N_TMP node inside b */
         int old;
@@ -673,6 +687,6 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
             return RCC_load(S, RCC_LD, s, 0, 0);
         }
         return RCC_op(S, RCC_FNEG, RCC_irty(S, n->ty), v, 0, 0);
-    default: return RCC_genbin(S, n);
+    default: return n->op >= RCC_N_EXT ? RCC_EXT_GEN(S, n) : RCC_genbin(S, n);
     }
 }

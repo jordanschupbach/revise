@@ -55,12 +55,7 @@ static int RCC_makeexec(void *p, size_t n) {
 }
 static void *RCC_dlopen(const char *name) { return dlopen(name, RTLD_NOW | RTLD_GLOBAL); }
 static void *RCC_dlsym(void *lib, const char *name) {
-    union { int (*f)(void (*)(void)); void *p; } u;
-    void *self, *p;
-    if (lib) return dlsym(lib, name);
-    self = dlopen(NULL, RTLD_NOW);
-    p = self ? dlsym(self, name) : NULL;
-    if (!p && !strcmp(name, "atexit")) { u.f = atexit; p = u.p; } /* glibc links this one statically */
-    return p;
+    void *self = lib ? lib : dlopen(NULL, RTLD_NOW);
+    return self ? dlsym(self, name) : NULL;
 }
 #endif

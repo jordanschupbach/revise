@@ -75,4 +75,30 @@ static void misc(void) {
     CHECK(narrow(127) == 1); CHECK(narrow(65535) == 1); CHECK(narrow(-2) == -1); CHECK(cmpf(1, 2) == 11 && cmpf(2, 1) == 120 && cmpf(1, 1) == 102 && cmpf(nan, 1) == 72);
     CHECK(pickf(1, 2) == 1 && pickf(2, 1) == 2 && pickf(z, z) == 3 && pickf(nan, z) == 4); CHECK(fib(15) == 610); CHECK(even(10) && !even(7)); CHECK(jumps(5) == 16);
 }
-int main(void) { division(); memory(); loops(); pressure(); misc(); DONE(); }
+/* ---- small objects in registers ---- */
+typedef struct { int a, b; } Two;
+typedef struct { float x, y, z; } Vec;
+typedef struct { char c; short s; int i; double d; } Mix;
+typedef union { long long l; double d; int i[2]; unsigned char c[8]; struct { signed o : 18; unsigned p : 14; int q; } f; } Bits;
+typedef struct { long double l; int k; } Wide;
+static Two two(int a, int b) { Two t; t.a = a; t.b = b; return t; }
+static Two swap2(Two t) { return two(t.b, t.a); }
+static Vec add(Vec a, Vec b) { Vec r; r.x = a.x + b.x; r.y = a.y + b.y; r.z = a.z + b.z; return r; }
+static Mix mixed(Mix m) { Mix n = m; n.c++; n.s = (short)(n.s * 2); n.i += n.c; n.d = n.i; return n; }
+static Two gone(Two *p) { Two a = *p, b = a; b.a++; *p = b; return a; }
+static Wide wide(Wide w) { Wide v = w; v.l *= 2; v.k++; return v; }
+static int bytes(int n) { Bits b, c; int i, t = 0; b.l = 0; for (i = 0; i < n; i++) { b.c[i & 7] = (unsigned char)(i + 1); c = b; t += c.i[i & 1]; } return t; }
+static int computed(const Bits *p) { /* nothing is in registers here */
+    static void *const go[] = {&&one, &&end}; Bits b; int n = 0;
+one: b = *p++; n += b.f.q; goto *go[b.f.o]; end: return n;
+}
+static int kept(int n) { int a[4] = {5, 6, 7, 8}, t = 0; const int *p; for (p = a; p != a + 4; p++) t += *p * n; return t; }
+static void objects(void) {
+    Two t = swap2(two(3, 4)); Vec v = {1, 2, 3}; Mix m = {'a', 300, 7, 0}; Bits b[3]; Wide w = {1.5L, 2}; Two z = {0, 0};
+    int i; CHECK(t.a == 4 && t.b == 3); t = gone(&t); CHECK(t.a == 4 && t.b == 3); gone(&t); CHECK(t.a == 5 && t.b == 3); CHECK(z.a == 0 && z.b == 0);
+    for (i = 0; i < 3; i++) v = add(v, v); CHECK(v.x == 8 && v.y == 16 && v.z == 24); m = mixed(mixed(m)); CHECK(m.c == 'c' && m.s == 1200 && m.i == 7 + 'b' + 'c' && m.d == m.i);
+    b[0].d = 1; CHECK(b[0].l == 0x3ff0000000000000 && b[0].i[1] == 0x3ff00000 && b[0].c[7] == 0x3f); for (i = 0; i < 3; i++) { b[i].f.o = i == 2; b[i].f.p = 0; b[i].f.q = i + 5; } CHECK(computed(b) == 18);
+    w = wide(wide(w)); CHECK(w.l == 6 && w.k == 4); CHECK(bytes(3) == 0x1 + 0x201 * 0 + 0x30201); CHECK(kept(2) == 52);
+}
+int main(void) { objects(); division();
+ memory(); loops(); pressure(); misc(); DONE(); }

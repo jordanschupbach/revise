@@ -1,5 +1,6 @@
 #include "../check.h"
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 struct P { int x, y; }; struct R { struct P a, b; char n[8]; union { int i; float f; } u; };
 typedef int (*Fn)(int);
@@ -31,5 +32,7 @@ int main(void) {
     { struct { struct P p; int q; } n = {{1, 2}, 3}, *q = &n; struct P t = q->p; CHECK(t.y == 2 && q->q == 3); }
     { union { struct { unsigned char a, b; } s; unsigned short w; } u = {{1, 2}}; CHECK(u.w == 0x201); }
     { char s2[][4] = {"abc", "de"}; CHECK(sizeof s2 == 8 && s2[1][2] == 0); }
+    { _Alignas(128) char b[10] = {1, 2}; _Alignas(64) int c = 5; int k = 3; _Alignas(32) struct P p = {k, k + 1}; CHECK(b[1] == 2 && b[9] == 0 && c == 5 && p.y == 4 && !((uintptr_t)b & 127) && !((uintptr_t)&c & 63) && !((uintptr_t)&p & 31)); }
+    { enum __attribute__((packed)) E1 { e1, f1 }; enum E2 { e2, f2 = 300 } __attribute__((packed)); enum __attribute__((packed)) { m1 = -1, m2 = 200 } e3; CHECK(sizeof(enum E1) == 1 && sizeof(enum E2) == 2 && sizeof e3 == 2); }
     DONE();
 }

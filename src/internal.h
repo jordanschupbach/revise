@@ -13,6 +13,59 @@
 #include <string.h>
 #include <time.h>
 
+/* ---- extension points ----
+   r++ includes these sources after defining the macros below: extra members
+   for the structures, and what to do with nodes that rcc does not know. */
+
+#ifndef RCC_CXX
+#define RCC_CXX(S) 0 /* is this a C++ file? */
+#define RCC_EXT_TYPE
+#define RCC_EXT_REC
+#define RCC_EXT_FIELD
+#define RCC_EXT_DECL
+#define RCC_EXT_STATE
+#define RCC_EXT_GEN(S, n) RCC_genbin(S, n)
+#define RCC_EXT_ADDR(S, n, a) 0
+#define RCC_EXT_LOCAL(S, d)
+#define RCC_EXT_TLS(S, d)
+#define RCC_EXT_OVERLAP(S, t, f, off, sz)
+#define RCC_EXT_COPYSIZE(S, t) RCC_sizeof(S, t)
+#define RCC_EXT_ERROR(S)
+#define RCC_EXT_LEX(S, t, s, p) 0
+#define RCC_EXT_CALLED(S, noret)
+#define RCC_EXT_LOAD(S, n)
+#define RCC_EXT_FREE(S)
+#define RCC_EXT_CONST(S)
+#define RCC_EXT_LINK(S, d)
+#define RCC_EXT_NEED(S, d)
+#define RCC_EXT_PLACE(S, t, f, off, al) (off)
+#define RCC_EXT_LAID(S, t, size)
+#define RCC_EXT_ISSRC(S, path) 0
+#define RCC_EXT_SOURCE(S, path)
+#define RCC_EXT_UNIT(S)
+#define RCC_EXT_PATHS(S, native)
+#define RCC_EXT_DEFS(S, b)
+#define RCC_EXT_BUILTIN(S, y) 0
+#define RCC_EXT_CLEANUP(S, a) RCC_error(S, (S)->tok.loc, "the cleanup attribute is not supported")
+#define RCC_EXT_ATTR(S, y, a)
+#define RCC_EXT_LIBS(S)
+#define RCC_EXT_SAVES(d) 0
+#define RCC_EXT_CELL(y) 0
+#define RCC_EXT_UNWIND 0
+#define RCC_EXT_SPLIT(S)
+#define RCC_EXT_COFFSECS(S, sym, str, n) n
+#define RCC_EXT_WINDEFS "#define END\n"
+#define RCC_EXT_WINSTART(S)
+#define RCC_EXT_PDATA(S, h, base)
+#define RCC_EXT_COMPACT(S, d, h, sy, seg, sym, ssym)
+#define RCC_EXT_RUNLIBS(S)
+#define RCC_EXT_EMITTED(S, op, blk, at)
+#define RCC_EXT_PROMOTE(S, f)
+#define RCC_EXT_REGISTER(S, on)
+#define RCC_PROG "rcc"
+#define RCC_PARMS(d) (d)->ty->params
+#endif
+
 /* ---- targets ---- */
 
 /* macros, because they are also used in #if */
@@ -58,6 +111,7 @@ enum {
     RCC_T_XORA, RCC_T_SHLA, RCC_T_SHRA,
     RCC_T_ID, RCC_T_NUM, RCC_T_STR, RCC_T_CHR, RCC_T_OTHER,
     RCC_T_PARAM, RCC_T_STRPARAM, RCC_T_CTXEND,
+    RCC_T_SCOPE, RCC_T_DOTSTAR, RCC_T_ARROWSTAR, /* C++ */
     RCC_T_KW /* keywords follow, in the order of RCC_KEYWORDS */
 };
 
@@ -74,7 +128,7 @@ enum {
 enum { RCC_K_BASE = RCC_T_KW - 1, RCC_KEYWORDS(RCC_X) RCC_K_END };
 #undef RCC_X
 
-enum { RCC_F_BOL = 1, RCC_F_SPACE = 2, RCC_F_NOEXP = 4 };
+enum { RCC_F_BOL = 1, RCC_F_SPACE = 2, RCC_F_NOEXP = 4, RCC_F_GLUE = 8 /* C++: directly after the last token */ };
 
 typedef struct RCC_Sym RCC_Sym;
 typedef struct RCC_Type RCC_Type;
@@ -150,6 +204,7 @@ struct RCC_Field { /* struct member, or function parameter */
     int bitpos, bitw; /* bitw is -1 for ordinary members */
     uint32_t loc;
     RCC_Decl *d;      /* parameters: the variable, while parsing its function */
+    RCC_EXT_FIELD
 };
 
 typedef struct { /* shared by all qualified variants of a struct or union */
@@ -157,7 +212,9 @@ typedef struct { /* shared by all qualified variants of a struct or union */
     int64_t size;
     int align;
     uint8_t complete, flex;
+    uint8_t byref;    /* C++: passed and returned by address, never copied */
     RCC_Sym *tag;
+    RCC_EXT_REC
 } RCC_Rec;
 
 struct RCC_Type {
@@ -173,6 +230,7 @@ struct RCC_Type {
     int vlaslot;             /* VLA: slot holding its size in bytes; tagged types: scope level */
     RCC_Rec *rec;
     RCC_Field *params;
+    RCC_EXT_TYPE
 };
 
 enum { RCC_D_TYPEDEF, RCC_D_ENUM, RCC_D_VAR, RCC_D_LOCAL, RCC_D_FUNC };
@@ -197,6 +255,7 @@ struct RCC_Decl {
     int nbody;
     RCC_Func *fn;  /* IR kept for inlining or delayed output */
     RCC_Decl *next, *fnnext;
+    RCC_EXT_DECL
 };
 
 /* ---- IR ---- */
@@ -223,7 +282,7 @@ enum {
     RCC_PARAM, RCC_STORE, RCC_MCOPY, RCC_MZERO, RCC_CALL, RCC_ALLOCA, RCC_GETSP, RCC_SETSP,
     RCC_TRAP, RCC_FENCE,
     /* terminators */
-    RCC_JMP, RCC_BR, RCC_SWITCH, RCC_IGOTO, RCC_RET
+    RCC_JMP, RCC_BR, RCC_SWITCH, RCC_IGOTO, RCC_INVOKE /* C++: a jump; if the call before it throws, succ[1] */, RCC_RET
 };
 
 typedef struct {
@@ -240,7 +299,7 @@ typedef struct {
     int64_t imm;
 } RCC_Ins;
 enum { RCC_VOL = 1, RCC_VARIADIC = 2, RCC_FOLDED = 4, RCC_NORET = 8, RCC_MARK = 16,
-       RCC_KEEP = 32 };
+       RCC_KEEP = 32, RCC_CEVAL = 64 /* C++: 1 when evaluated by the compiler */ };
 
 typedef struct { int v; int16_t reg; uint8_t ty, pad; int off; } RCC_Arg;
 
@@ -252,7 +311,7 @@ typedef struct {
     int pred, npred;     /* predecessors in the pool, set by RCC_cfg */
     int idom, rpo;
     int loop, up, depth; /* header of the innermost loop; for headers, of the next one out */
-    uint8_t live, sealed, addrtaken;
+    uint8_t live, sealed, addrtaken, lpad;
     int label;           /* code offset, set by the emitter */
 } RCC_Blk;
 
@@ -290,7 +349,7 @@ enum {
     RCC_N_CALL, RCC_N_CAST, RCC_N_ASSIGN, RCC_N_ASGOP, RCC_N_POSTOP, RCC_N_COND,
     RCC_N_LAND, RCC_N_LOR, RCC_N_LNOT, RCC_N_COMMA, RCC_N_REGION, RCC_N_VASTART,
     RCC_N_VAARG, RCC_N_VACOPY, RCC_N_ALLOCA, RCC_N_LABEL, RCC_N_BUILTIN, RCC_N_SLOT,
-    RCC_N_TMP, RCC_N_VLASIZE
+    RCC_N_TMP, RCC_N_VLASIZE, RCC_N_EXT /* the nodes of r++ follow */
 };
 
 struct RCC_Node {
@@ -312,7 +371,7 @@ struct RCC_Node {
 enum { RCC_TEXT = 1, RCC_RODATA, RCC_DATA, RCC_BSS, RCC_TDATA, RCC_TBSS, RCC_INITARR,
        RCC_FINIARR, RCC_NSTDSEC };
 enum { RCC_S_WRITE = 1, RCC_S_EXEC = 2, RCC_S_BSS = 4, RCC_S_TLS = 8, RCC_S_INIT = 16,
-       RCC_S_FINI = 32, RCC_S_NOALLOC = 64 };
+       RCC_S_FINI = 32, RCC_S_NOALLOC = 64, RCC_S_COMDAT = 128 };
 
 enum {
     RCC_R_NONE, RCC_R_ABS64, RCC_R_ABS32, RCC_R_ABS32S, RCC_R_PC32, RCC_R_PC64, RCC_R_PLT32,
@@ -329,7 +388,7 @@ typedef struct {
     const char *name;
     int flags, align;
     RCC_Buf d;         /* contents; for BSS only d.n is used */
-    RCC_Rel *rel; int nrel, crel;
+    RCC_Rel *rel; int nrel, crel, seen;
     uint64_t addr;     /* set when linking */
     uint64_t foff;
     int osec, symidx;
@@ -423,7 +482,7 @@ struct RCC_State {
     uint32_t lineloc; const char *lineptr; int lineno; RCC_File *linefilep;
     int *packs; int npacks, cpacks, pack;
     uint8_t cls[256];
-    RCC_Sym *id_defined, *id_va_args, *id_has_include, *id_has_attr, *id_has_builtin, *id_pragma;
+    RCC_Sym *id_defined, *id_va_args, *id_has_include, *id_has_next, *id_has_attr, *id_has_builtin, *id_pragma;
     RCC_Tok *replay, *replayend;
     RCC_SavedMacro *saved;     /* #pragma push_macro */
 
@@ -443,6 +502,7 @@ struct RCC_State {
     RCC_Case *cases; int ncases, ccases;
     RCC_Label *labels; int nlabels, clabels, labelbase;
     int *ltaken; int nltaken, cltaken;
+    int calldest;              /* where the next call puts its result, if that is returned in memory */
     int ibbase, ibdesg;        /* first relocation of the current initializer; it has designators */
     RCC_Buf ib; RCC_Rel *ibrel; int nibrel, cibrel; /* static initializers */
     RCC_Node *initpend;
@@ -457,7 +517,7 @@ struct RCC_State {
     /* optimizer */
     int *ord, nord;            /* blocks in reverse postorder */
     int *wl, nwl;
-    struct RCC_Var *var; int nvar, cvar;
+    struct RCC_Var *var; int nvar, cvar, varchg;
     struct RCC_Def { int b, var, v; } *def; int ndef, cdef;
     int *phis; int nphis, cphis; /* phis of loop headers to complete */
     int allesc;
@@ -477,6 +537,7 @@ struct RCC_State {
     int *fix; int nfix, cfix;  /* branch fixups: code offset, block, kind */
     int fnstart, prologue_at, ldtmp, regsave;
     int framesize;             /* arm64: set if the stack pointer never moves in this function */
+    int noeh, narrow; /* C++ without exceptions; with narrowing in braces */
     int noframe;
     struct { uint64_t bits; int sym, unit; } fcache[64];
     int unit;
@@ -493,10 +554,13 @@ struct RCC_State {
     uint64_t tlsend;           /* thread pointer relative to the TLS block */
     RCC_Sym **groups; int ngroups, cgroups; /* COMDAT signatures seen */
     const char **libpath; int nlibpath, clibpath;
+    const char *cxxlib; /* r++: name of the C++ library */
+    const char *lang;     /* of -x, or NULL: by the name of the file */
     const char *entry, *dynlinker, *soname, *rpath, *outfile;
     char *image; size_t imagesize;
     int relocated, defaultlibs, inmem, gotdata;
     RCC_HostSym *host; int nhost, chost;
+    RCC_EXT_STATE
 };
 
 #define RCC_ALIGN(x, a) (((x) + (a) - 1) & ~((a) - 1))

@@ -287,29 +287,148 @@ static int RCC_reload(RCC_State *S, int v, int mt, int ty) {
     return v;
 }
 
-/* A promoted piece of a stack slot. */
-typedef struct RCC_Var { int64_t off; int size, ty, next; } RCC_Var;
+/* A promoted piece of a stack slot. Smaller parts of it may be accessed too;
+   if some of these are in the upper half and none in the middle of 8 bytes,
+   the halves become variables of their own, with the types in half. */
+typedef struct RCC_Var { int64_t off; int size, ty, next; uint8_t hi, mid, pin, half[2]; } RCC_Var;
+
+/* Notes that n bytes at off, relative to the variable, are used on their own. */
+static void RCC_part(RCC_State *S, RCC_Var *x, int64_t off, int n, int ty) {
+    int h = off >= 4;
+    if (off < 4 && off + n > 4) x->mid = 1;
+    if (h && !x->hi) x->hi = S->varchg = 1;
+    if (n == 4 && !x->half[h]) x->half[h] = (uint8_t)ty;
+}
 
 /* Finds the variable for an access, or 0; with add, creates it. */
 static int RCC_varat(RCC_State *S, int slot, int64_t off, int mt, int add) {
     RCC_SlotI *s = &S->f->slot[slot];
-    int i, n = RCC_mtsize(mt);
+    int i, n = RCC_mtsize(mt), *p;
+    RCC_Var w;
     for (i = s->var; i > 0; i = S->var[i].next) {
         RCC_Var *x = &S->var[i];
-        if (x->off == off && x->size == n) return i;
-        if (add && off < x->off + x->size && x->off < off + n) { s->var = -1; return 0; }
+        if (off < x->off || off + n > x->off + x->size) continue;
+        if (n == x->size || (!add && x->size <= 8)) return i;
+        if (x->size > 8) goto pin;
+        if (x->size == 8) RCC_part(S, x, off - x->off, n, RCC_valty(mt));
+        return i;
     }
     if (!add) return 0;
-    if (off < 0 || off + n > s->size) { s->var = -1; return 0; }
+    memset(&w, 0, sizeof w);
+    w.off = off;
+    w.size = n;
+    w.ty = RCC_valty(mt);
+    if (off < 0 || off + n > s->size) goto pin;
+    for (p = &s->var; *p > 0; ) {
+        RCC_Var *x = &S->var[*p];
+        if (off >= x->off + x->size || x->off >= off + n) { p = &x->next; continue; }
+        if (x->off < off || x->off + x->size > off + n || n > 8) goto pin;
+        if (n == 8) RCC_part(S, &w, x->off - off, x->size, x->ty); /* now a part of this one */
+        *p = x->next;
+    }
+    S->varchg = 1;
     RCC_GROW(S, S->var, S->nvar, S->cvar);
-    S->var[S->nvar].off = off;
-    S->var[S->nvar].size = n;
-    S->var[S->nvar].ty = RCC_valty(mt);
-    S->var[S->nvar].next = s->var;
+    w.next = s->var;
+    S->var[S->nvar] = w;
     return s->var = S->nvar++;
+pin:
+    s->var = -1;
+    S->varchg = 1;
+    return 0;
 }
 
 static void RCC_pinslot(RCC_State *S, int *p) { if (RCC_I(*p)->op == RCC_SLOT) S->f->slot[RCC_I(*p)->a].var = -1; }
+
+/* A part of a block that is copied: where, relative to its start, and its type. */
+typedef struct { int64_t off; int mt; } RCC_Piece;
+
+/* Lists the variables in the bytes from off to off + size of a slot; with fill,
+   also what is between them. Returns their number, or -1 if there are too many. */
+static int RCC_pieces(RCC_State *S, int slot, int64_t off, int64_t size, int fill, RCC_Piece *p) {
+    static const uint8_t mts[] = {0, RCC_U8, RCC_U16, 0, RCC_I32, 0, 0, 0, RCC_I64};
+    int64_t o, e, end = off + size;
+    int n = 0, i;
+    for (o = off; o < end; o = e) {
+        const RCC_Var *x = NULL;
+        for (i = slot ? S->f->slot[slot].var : 0; i > 0; i = S->var[i].next)
+            if (S->var[i].off + S->var[i].size > o && S->var[i].off < end && (!x || S->var[i].off < x->off)) x = &S->var[i];
+        if (n == 32) return -1;
+        if (x && (x->off <= o || !fill)) {
+            if (x->off > o) o = x->off;
+            e = x->off + x->size < end ? x->off + x->size : end;
+            if (e - o != x->size && (e - o > 8 || !mts[e - o])) return -1;
+            p[n].mt = e - o != x->size || (x->size < 4 && !RCC_isfp(x->ty)) ? mts[e - o] : x->ty;
+        } else {
+            if (!fill) break;
+            for (i = 8; o % i || o + i > (x ? x->off : end); i /= 2) {}
+            e = o + i;
+            p[n].mt = mts[i];
+        }
+        p[n++].off = o - off;
+    }
+    return n;
+}
+
+/* Finds out which slots, or parts of them, can be variables. */
+static void RCC_findvars(RCC_State *S, RCC_Func *f) {
+    int o, v, next, k, n = 0, i, j, *cp;
+    RCC_Piece p[32];
+    cp = RCC_alloc(S, &S->tmp, (size_t)f->nins * sizeof *cp);
+    for (o = 0; o < S->nord; o++)
+        for (v = f->blk[S->ord[o]].first; v; v = next) {
+            RCC_Ins *q = &f->ins[v];
+            next = q->next;
+            RCC_each(S, v, RCC_mapop);
+            if (q->op == RCC_ADD && RCC_I(q->a)->op == RCC_SLOT && RCC_I(q->b)->op == RCC_ICONST) {
+                RCC_Ins t = *q;
+                if ((k = RCC_simplify(S, &t)) != 0) RCC_replace(S, v, k);
+                q = &f->ins[v];
+            }
+            if (q->op == RCC_LOAD || q->op == RCC_STORE) RCC_foldindex(S, q);
+            if ((q->op == RCC_LOAD || q->op == RCC_STORE) && RCC_I(q->a)->op == RCC_SLOT && !q->b && !(q->fl & RCC_VOL)) {
+                RCC_Ins *a = RCC_I(q->a);
+                if (f->slot[a->a].var >= 0) RCC_varat(S, a->a, a->imm + q->imm, q->mt, 1);
+                if (q->op == RCC_STORE) RCC_pinslot(S, &q->c);
+            } else if (q->op == RCC_MCOPY || (q->op == RCC_MZERO && RCC_I(q->a)->op == RCC_SLOT)) {
+                cp[n++] = v;
+            } else {
+                RCC_each(S, v, RCC_pinslot);
+                if (q->op == RCC_CALL && q->imm) f->slot[q->imm - 1].var = -1;
+            }
+        }
+    do { /* copies make the same variables on both sides */
+        S->varchg = 0;
+        for (i = 0; i < n; i++) {
+            const RCC_Ins *q = &f->ins[cp[i]], *a[2];
+            a[0] = RCC_I(q->a);
+            a[1] = RCC_I(q->op == RCC_MZERO ? q->a : q->b);
+            for (j = 0; j < 2; j++) {
+                const RCC_Ins *x = a[j], *y = a[!j];
+                int other = y->op == RCC_SLOT && f->slot[y->a].var >= 0;
+                if (x->op != RCC_SLOT || f->slot[x->a].var < 0) continue;
+                k = q->imm > 256 ? -1 : RCC_pieces(S, x->a, x->imm, q->imm, !other, p);
+                if (k < 0 || k > 16) { f->slot[x->a].var = -1; S->varchg = 1; continue; }
+                if (other) x = y;
+                while (k-- && f->slot[x->a].var >= 0) RCC_varat(S, x->a, x->imm + p[k].off, p[k].mt, 1);
+            }
+        }
+    } while (S->varchg);
+    for (k = 1; k < f->nslot; k++)
+        for (i = f->slot[k].var; i > 0; i = S->var[i].next) {
+            RCC_Var x = S->var[i];
+            if (x.size != 8 || !x.hi || x.mid) continue;
+            RCC_GROW(S, S->var, S->nvar, S->cvar);
+            x.size = 4;
+            x.hi = 0;
+            for (j = 0; j < 2; j++) if (!x.half[j]) x.half[j] = RCC_I32;
+            x.ty = x.half[0];
+            S->var[i] = x;
+            x.off += 4;
+            x.ty = x.half[1];
+            S->var[S->nvar] = x;
+            S->var[i].next = S->nvar++;
+        }
+}
 
 /* The current value of each variable in each block: a hash table. */
 static int *RCC_defat(RCC_State *S, int b, int var) {
@@ -411,35 +530,96 @@ static int RCC_readvar(RCC_State *S, int var, int b) {
     return v;
 }
 
-static void RCC_mem2reg(RCC_State *S, RCC_Func *f) {
-    int o, b, v, next, k, x, changed, in = 0;
+/* The value of a register as an integer. */
+static int RCC_asint(RCC_State *S, int v) {
+    int ty = RCC_I(v)->ty;
+    return RCC_isfp(ty) ? RCC_un(S, RCC_BITCAST, ty == RCC_F32 ? RCC_I32 : RCC_I64, v) : v;
+}
+
+/* Two halves as one value of type ty, and the other way round. */
+static int RCC_join(RCC_State *S, int lo, int hi, int ty) {
+    lo = RCC_un(S, RCC_ZX32, RCC_I64, RCC_asint(S, lo));
+    hi = RCC_un(S, RCC_ZX32, RCC_I64, RCC_asint(S, hi));
+    lo = RCC_bin(S, RCC_OR, RCC_I64, lo, RCC_bin(S, RCC_SHL, RCC_I64, hi, RCC_iconst(S, RCC_I32, 32)));
+    return RCC_isfp(ty) ? RCC_un(S, RCC_BITCAST, ty, lo) : lo;
+}
+
+static int RCC_upper(RCC_State *S, int v, int bits) {
+    v = RCC_asint(S, v);
+    if (bits) v = RCC_bin(S, RCC_SHR, RCC_I(v)->ty, v, RCC_iconst(S, RCC_I32, bits));
+    return RCC_I(v)->ty == RCC_I64 ? RCC_un(S, RCC_TRUNC, RCC_I32, v) : v;
+}
+
+/* Loads from address a, which may be in a variable. */
+static int RCC_getvar(RCC_State *S, int a, int64_t off, int mt, int ty) {
+    RCC_Ins *i = RCC_I(a);
+    int k, x;
+    if (i->op == RCC_SLOT && S->f->slot[i->a].var > 0) {
+        off += i->imm;
+        k = RCC_varat(S, i->a, off, mt, 0);
+        if (!k) {
+            a = RCC_slotaddr(S, i->a);
+            x = RCC_getvar(S, a, off, RCC_I32, RCC_I32);
+            return RCC_join(S, x, RCC_getvar(S, a, off + 4, RCC_I32, RCC_I32), ty);
+        }
+        if (S->var[k].pin) return RCC_load(S, mt, RCC_slotaddr(S, i->a), off, 0);
+        x = RCC_readvar(S, k, S->cur);
+        if (S->var[k].size != RCC_mtsize(mt)) x = RCC_upper(S, x, (int)(off - S->var[k].off) * 8);
+        return RCC_reload(S, x, mt, ty);
+    }
+    return RCC_load(S, mt, a, off, 0);
+}
+
+static void RCC_setvar(RCC_State *S, int a, int64_t off, int mt, int x) {
+    RCC_Ins *i = RCC_I(a);
+    int k, ty, n = RCC_mtsize(mt), y;
+    if (i->op == RCC_SLOT && S->f->slot[i->a].var > 0) {
+        off += i->imm;
+        k = RCC_varat(S, i->a, off, mt, 0);
+        if (!k) {
+            x = RCC_asint(S, x);
+            y = i->a;
+            RCC_setvar(S, RCC_slotaddr(S, y), off, RCC_I32, RCC_upper(S, x, 0));
+            RCC_setvar(S, RCC_slotaddr(S, y), off + 4, RCC_I32, RCC_upper(S, x, 32));
+            return;
+        }
+        ty = S->var[k].ty;
+        if (S->var[k].pin) { RCC_store(S, mt, RCC_slotaddr(S, i->a), off, x, 0); return; }
+        if (S->var[k].size != n) { /* replace some of its bits */
+            int64_t m = (int64_t)(~(uint64_t)0 >> (64 - n * 8));
+            int w = S->var[k].size == 8 ? RCC_I64 : RCC_I32, sh = (int)(off - S->var[k].off) * 8;
+            x = RCC_asint(S, x);
+            if (w == RCC_I64 && RCC_I(x)->ty == RCC_I32) x = RCC_un(S, RCC_ZX32, w, x);
+            if (w == RCC_I32 && RCC_I(x)->ty == RCC_I64) x = RCC_un(S, RCC_TRUNC, w, x);
+            if (n < 4) x = RCC_bin(S, RCC_AND, w, x, RCC_iconst(S, w, m));
+            if (sh) x = RCC_bin(S, RCC_SHL, w, x, RCC_iconst(S, RCC_I32, sh));
+            y = RCC_bin(S, RCC_AND, w, RCC_asint(S, RCC_readvar(S, k, S->cur)), RCC_iconst(S, w, (int64_t)~((uint64_t)m << sh)));
+            x = RCC_bin(S, RCC_OR, w, x, y);
+        }
+        if (RCC_I(x)->ty != ty) x = RCC_reload(S, x, ty, ty);
+        *RCC_defat(S, S->cur, k) = x;
+        return;
+    }
+    RCC_store(S, mt, a, off, x, 0);
+}
+
+/* With plain, only copies are expanded. */
+static void RCC_mem2reg(RCC_State *S, RCC_Func *f, int plain) {
+    int o, b, v, next, k, n, x, changed, in = 0;
+    RCC_Piece p[32];
     S->nvar = 1;
     S->ndef = S->cdef = S->nphis = 0;
     S->def = NULL;
-    for (k = 1; k < f->nslot; k++) f->slot[k].var = 0;
-    for (o = 0; o < S->nord; o++) {
-        f->blk[S->ord[o]].sealed = 0;
-        for (v = f->blk[S->ord[o]].first; v; v = f->ins[v].next) {
-            RCC_Ins *i = &f->ins[v];
-            RCC_each(S, v, RCC_mapop);
-            if (i->op == RCC_LOAD || i->op == RCC_STORE) RCC_foldindex(S, i);
-            if ((i->op == RCC_LOAD || i->op == RCC_STORE) && RCC_I(i->a)->op == RCC_SLOT && !i->b && !(i->fl & RCC_VOL)) {
-                RCC_Ins *a = RCC_I(i->a);
-                if (f->slot[a->a].var >= 0) RCC_varat(S, a->a, a->imm + i->imm, i->mt, 1);
-                if (i->op == RCC_STORE) RCC_pinslot(S, &i->c);
-            } else {
-                RCC_each(S, v, RCC_pinslot);
-                if (i->op == RCC_CALL && i->imm) f->slot[i->imm - 1].var = -1;
-            }
-        }
-    }
+    for (k = 1; k < f->nslot; k++) f->slot[k].var = -plain;
+    for (o = 0; o < S->nord; o++) f->blk[S->ord[o]].sealed = 0;
+    RCC_findvars(S, f);
+    RCC_EXT_PROMOTE(S, f)
     for (o = 0; o < S->nord; o++) {
         S->cur = b = S->ord[o];
         v = f->blk[b].first;
         f->blk[b].first = f->blk[b].last = 0;
         for (; v; v = next) {
-            RCC_Ins *i = &f->ins[v];
-            RCC_Ins *a;
+            RCC_Ins *i = &f->ins[v], t;
             next = i->next;
             if (i->op == RCC_NOP) continue;
             if (!in && i->op != RCC_PARAM) /* parameters passed on the stack are read once, up front */
@@ -447,25 +627,37 @@ static void RCC_mem2reg(RCC_State *S, RCC_Func *f) {
                     if (f->slot[k].fixed)
                         for (x = f->slot[k].var; x > 0; x = S->var[x].next) {
                             static const uint8_t mts[] = {0, RCC_U8, RCC_U16, 0, RCC_I32};
-                            int ty = S->var[x].ty, n = RCC_load(S, S->var[x].size <= 4 && ty == RCC_I32 ? mts[S->var[x].size] : ty, RCC_slotaddr(S, k), S->var[x].off, 0);
+                            int ty = S->var[x].ty;
+                            if (S->var[x].pin) continue;
+                            n = RCC_load(S, S->var[x].size <= 4 && ty == RCC_I32 ? mts[S->var[x].size] : ty, RCC_slotaddr(S, k), S->var[x].off, 0);
                             *RCC_defat(S, b, x) = n;
                         }
-            i = &f->ins[v];
             RCC_each(S, v, RCC_mapop);
-            a = &f->ins[i->a];
-            if ((i->op == RCC_LOAD || i->op == RCC_STORE) && a->op == RCC_SLOT && f->slot[a->a].var > 0) {
-                k = RCC_varat(S, a->a, a->imm + i->imm, i->mt, 0);
-                if (i->op == RCC_LOAD) {
-                    int mt = i->mt, ty = i->ty;
-                    x = RCC_reload(S, RCC_readvar(S, k, b), mt, ty);
-                    RCC_replace(S, v, x);
-                } else {
-                    x = i->c;
-                    if (RCC_I(x)->ty != S->var[k].ty) x = RCC_reload(S, x, S->var[k].ty, S->var[k].ty);
-                    *RCC_defat(S, b, k) = x;
-                    RCC_replace(S, v, 0);
-                }
+            t = f->ins[v];
+            k = RCC_I(t.a)->op == RCC_SLOT ? RCC_I(t.a)->a : 0;
+            if ((t.op == RCC_LOAD || t.op == RCC_STORE) && k && f->slot[k].var > 0) {
+                x = 0;
+                if (t.op == RCC_LOAD) x = RCC_getvar(S, t.a, t.imm, t.mt, t.ty);
+                else RCC_setvar(S, t.a, t.imm, t.mt, t.c);
+                RCC_replace(S, v, x);
                 continue;
+            }
+            if (t.op == RCC_MCOPY || t.op == RCC_MZERO) {
+                int s = t.op == RCC_MCOPY && RCC_I(t.b)->op == RCC_SLOT ? RCC_I(t.b)->a : 0;
+                if (k && f->slot[k].var < 0) k = 0;
+                if (s && f->slot[s].var < 0) s = 0;
+                if (k || s || t.imm <= (t.op == RCC_MCOPY ? 64 : 32)) {
+                    n = RCC_pieces(S, k ? k : s, k ? RCC_I(t.a)->imm : s ? RCC_I(t.b)->imm : 0, t.imm, !k && !s, p);
+                    for (k = 0; k < n; k++) {
+                        int ty = RCC_valty(p[k].mt);
+                        if (t.op == RCC_MCOPY) x = RCC_getvar(S, t.b, p[k].off, p[k].mt, ty);
+                        else if (ty == RCC_LD) x = RCC_leaf(S, RCC_FCONST, RCC_LD, RCC_ldconst(S, 0), 0);
+                        else x = RCC_iconst(S, RCC_mtsize(p[k].mt) == 8 ? RCC_I64 : RCC_I32, 0);
+                        RCC_setvar(S, t.a, p[k].off, p[k].mt, x);
+                    }
+                    RCC_replace(S, v, 0);
+                    continue;
+                }
             }
             RCC_keep(S, v);
         }
@@ -486,7 +678,7 @@ static void RCC_mem2reg(RCC_State *S, RCC_Func *f) {
 /* The object that an address points into: the leaf that names it, 0 if it is
    not known to be derived from one, -1 if the expression is too deep to tell. */
 static int RCC_root(RCC_State *S, int v, int depth) {
-    RCC_Ins *i = RCC_I(v);
+    RCC_Ins *i = RCC_I(v = RCC_find(S, v));
     int r;
     if (i->op == RCC_SLOT || i->op == RCC_ADDR || i->op == RCC_OUTARG) return v;
     if (i->op == RCC_COPY) return RCC_root(S, i->a, depth);
@@ -526,7 +718,29 @@ static void RCC_escapes(RCC_State *S, RCC_Func *f) {
         }
 }
 
-/* The object a memory access is in; either part of the address may be the pointer. */
+/* Removes what is written to slots that nobody reads. */
+static void RCC_deadstores(RCC_State *S, RCC_Func *f) {
+    int o, v;
+    RCC_escapes(S, f);
+    if (S->allesc) return;
+    for (o = 0; o < S->nord; o++)
+        for (v = f->blk[S->ord[o]].first; v; v = f->ins[v].next) {
+            RCC_Ins *i = &f->ins[v];
+            if (i->op == RCC_LOAD) RCC_escape(S, &i->a);
+            if ((i->op == RCC_LOAD || i->op == RCC_MCOPY) && i->b) RCC_escape(S, &i->b);
+        }
+    for (o = 0; o < S->nord && !S->allesc; o++)
+        for (v = f->blk[S->ord[o]].first; v; v = f->ins[v].next) {
+            const RCC_Ins *i = &f->ins[v];
+            int r;
+            if ((i->op != RCC_STORE && i->op != RCC_MCOPY && i->op != RCC_MZERO) || i->fl & RCC_VOL) continue;
+            r = RCC_root(S, i->a, 0);
+            if (r > 0 && RCC_I(r)->op == RCC_SLOT && !f->slot[RCC_I(r)->a].esc) RCC_replace(S, v, 0);
+        }
+}
+
+/* The object a memory access is in; either part
+ of the address may be the pointer. */
 static int RCC_object(RCC_State *S, const RCC_Avail *m) {
     int r = RCC_root(S, m->a, 0);
     return r || !m->b ? r : RCC_root(S, m->b, 0);
@@ -918,8 +1132,8 @@ static void RCC_licm(RCC_State *S, RCC_Func *f) {
             next = i->next;
             to = 0;
             if (i->op != RCC_NOP && i->op != RCC_PHI && i->op <= RCC_LOAD && !RCC_iscmp(i->op) && !(i->fl & RCC_VOL) &&
-                !(i->op >= RCC_DIVS && i->op <= RCC_REMU && (f->ins[i->b].op != RCC_ICONST || !f->ins[i->b].imm)))
-                for (h = f->blk[b].loop; h; to = h, h = f->blk[h].up) {
+                !(i->op >= RCC_DIVS && i->op <= RCC_REMU && (f->ins[i->b].op != RCC_ICONST || !f->ins[i->b].imm || f->ins[i->b].imm == -1)))
+                for (h = f->blk[b].loop; h && !f->blk[h].lpad; to = h, h = f->blk[h].up) {
                     if ((i->a && RCC_inloop(f, f->ins[i->a].bb, h)) || (i->b && RCC_inloop(f, f->ins[i->b].bb, h)) || (i->c && RCC_inloop(f, f->ins[i->c].bb, h))) break;
                     if (i->op == RCC_LOAD && !RCC_loadmoves(S, f, v, h)) break;
                     /* registers that survive calls are too rare for cheap things */
@@ -983,10 +1197,27 @@ static void RCC_tidy(RCC_State *S, RCC_Func *f) {
     }
 }
 
+/* Are there slots now that only direct loads and stores use? Their address was
+   in a variable or in another object before. */
+static int RCC_morevars(RCC_State *S, RCC_Func *f) {
+    int o, v;
+    if (S->allesc) return 0;
+    RCC_escapes(S, f);
+    for (o = 0; o < S->nord; o++)
+        for (v = f->blk[S->ord[o]].first; v; v = f->ins[v].next) {
+            const RCC_Ins *i = &f->ins[v];
+            int r;
+            if (i->op != RCC_LOAD || i->b || i->fl & RCC_VOL) continue;
+            r = RCC_find(S, i->a);
+            if (RCC_I(r)->op == RCC_SLOT && !f->slot[RCC_I(r)->a].esc && f->slot[RCC_I(r)->a].var < 0) return 1;
+        }
+    return 0;
+}
+
 /* ---- driver ---- */
 
 static void RCC_optimize(RCC_State *S, RCC_Func *f) {
-    int v, b, plain = 0;
+    int v, plain = 0;
     const char *name;
     S->f = f;
     for (v = 1; v < f->nins; v++) {
@@ -998,15 +1229,20 @@ static void RCC_optimize(RCC_State *S, RCC_Func *f) {
         if (strstr(name, "setjmp") || strstr(name, "vfork")) plain = f->twice = 1;
     }
     RCC_cfg(S, f);
-    if (plain) {
-        for (b = f->entry; b; b = f->blk[b].next)
-            for (v = f->blk[b].first; v; v = f->ins[v].next) if (f->ins[v].op != RCC_NOP) RCC_each(S, v, RCC_mapop);
-    } else {
-        RCC_mem2reg(S, f);
+    RCC_mem2reg(S, f, plain);
+    if (!plain) {
         RCC_escapes(S, f);
         RCC_gvn(S, f);
         RCC_cfg(S, f);
+        if (RCC_morevars(S, f)) {
+            RCC_mem2reg(S, f, 0);
+            RCC_escapes(S, f);
+            RCC_gvn(S, f);
+            RCC_cfg(S, f);
+        }
         RCC_address(S, f);
+
+        RCC_deadstores(S, f);
         RCC_licm(S, f);
     }
     RCC_dce(S, f);
@@ -1018,13 +1254,69 @@ static void RCC_optimize(RCC_State *S, RCC_Func *f) {
 
 /* ---- inlining ---- */
 
+typedef struct { int v, b, s, p, a; } RCC_Graft;
+
+/* Appends the code of function c to S->f. Every index in the copy is the old
+   one plus a constant, which goes to *at. */
+static void RCC_graft(RCC_State *S, const RCC_Func *c, RCC_Graft *at) {
+    RCC_Func *f = S->f;
+    int i, v, b, vb = at->v = f->nins - 1, bb = at->b = f->nblk - 1, sb = at->s = f->nslot - 1, pb = at->p = f->npool, ab = at->a = f->narg;
+#define RCC_COPYARR(arr, n, cap, cnt) \
+    while (f->n + (cnt) + 1 > f->cap) f->arr = RCC_grow(S, f->arr, &f->cap, sizeof *f->arr); \
+    if (cnt) memcpy(f->arr + f->n, c->arr + (c->n - (cnt)), (size_t)(cnt) * sizeof *f->arr); \
+    f->n += (cnt)
+    RCC_COPYARR(ins, nins, cins, c->nins - 1);
+    RCC_COPYARR(blk, nblk, cblk, c->nblk - 1);
+    RCC_COPYARR(slot, nslot, cslot, c->nslot - 1);
+    RCC_COPYARR(pool, npool, cpool, c->npool);
+    RCC_COPYARR(arg, narg, carg, c->narg);
+#undef RCC_COPYARR
+    for (i = 1; i < c->nslot; i++) if (f->slot[sb + i].leaf) f->slot[sb + i].leaf += vb;
+    for (i = 1; i < c->narg; i++) if (f->arg[ab + i].v) f->arg[ab + i].v += vb;
+    for (v = 1; v < c->nins; v++) {
+        RCC_Ins *q = &f->ins[vb + v];
+        if (q->next) q->next += vb;
+        if (q->bb) q->bb += bb;
+        q->fl &= (uint8_t)~RCC_FOLDED;
+        switch (q->op) {
+        case RCC_ICONST: case RCC_FCONST: case RCC_ADDR: case RCC_OUTARG: case RCC_PARAM: break;
+        case RCC_SLOT: q->a += sb; break;
+        case RCC_CALL:
+            q->a += vb;
+            if (q->imm) q->imm += sb;
+            /* fall through */
+        case RCC_RET: q->b += ab; break;
+        case RCC_PHI:
+            for (i = 0; i < q->c; i++) f->pool[pb + q->b + i] += vb;
+            q->b += pb;
+            break;
+        default:
+            if (q->a) q->a += vb;
+            if (q->b) q->b += vb;
+            if (q->c) q->c += vb;
+        }
+    }
+    for (b = 1; b < c->nblk; b++) {
+        RCC_Blk *q = &f->blk[bb + b];
+        if (q->first) { q->first += vb; q->last += vb; }
+        if (q->next) q->next += bb;
+        for (i = 0; i < 2; i++) if (q->succ[i]) q->succ[i] += bb;
+        q->tab += pb;
+        q->pred += pb;
+        if (!q->live) { q->npred = q->ntab = 0; continue; }
+        for (i = 0; i < q->ntab; i++) f->pool[q->tab + i] += bb;
+        for (i = 0; i < q->npred; i++) f->pool[q->pred + i] += bb;
+    }
+}
+
 /* Replaces a call to d by a copy of its body. Returns 0 if it should not. */
 static int RCC_try_inline(RCC_State *S, RCC_Decl *d, RCC_GArg *g, int n, RCC_Type *ret, int *res) {
     RCC_Func *c = d->fn, *f = S->f;
     RCC_PassState ps = {0, 0, 0};
     RCC_Pass r;
     RCC_Field *p = d->ty->params;
-    int vb, bb, sb, pb, ab, i, j, k, b, v, slot = 0, cont, np = 0, sret = 0;
+    RCC_Graft at;
+    int vb, bb, sb, i, j, k, b, v, slot = 0, cont, np = 0, sret = 0;
     int max = d->forced & 1 ? 2000 : d->is_inline ? 30 : 8;
     for (; p; p = p->next) np++;
     if (!c->size || d->noinl || c->size > max + 2 * n || c->variadic || c->hasalloca || c->nlab || d == S->curfn || np != n || (n && d->ty->oldstyle) || f->nins > 40000) return 0;
@@ -1045,64 +1337,18 @@ static int RCC_try_inline(RCC_State *S, RCC_Decl *d, RCC_GArg *g, int n, RCC_Typ
             g[i].v = RCC_slotaddr(S, s);
         }
     }
-    /* every index in the copy is the old one plus a constant */
-    vb = f->nins - 1;
-    bb = f->nblk - 1;
-    sb = f->nslot - 1;
-    pb = f->npool;
-    ab = f->narg;
-#define RCC_COPYARR(arr, n, cap, cnt) \
-    while (f->n + (cnt) + 1 > f->cap) f->arr = RCC_grow(S, f->arr, &f->cap, sizeof *f->arr); \
-    memcpy(f->arr + f->n, c->arr + (c->n - (cnt)), (size_t)(cnt) * sizeof *f->arr); \
-    f->n += (cnt)
-    RCC_COPYARR(ins, nins, cins, c->nins - 1);
-    RCC_COPYARR(blk, nblk, cblk, c->nblk - 1);
-    RCC_COPYARR(slot, nslot, cslot, c->nslot - 1);
-    RCC_COPYARR(pool, npool, cpool, c->npool);
-    RCC_COPYARR(arg, narg, carg, c->narg);
-#undef RCC_COPYARR
-    for (i = 1; i < c->nslot; i++) if (f->slot[sb + i].leaf) f->slot[sb + i].leaf += vb;
-    for (i = 1; i < c->narg; i++) if (f->arg[ab + i].v) f->arg[ab + i].v += vb;
+    RCC_graft(S, c, &at);
+    vb = at.v;
+    bb = at.b;
+    sb = at.s;
     for (v = 1; v < c->nins; v++) {
         RCC_Ins *q = &f->ins[vb + v];
-        if (q->next) q->next += vb;
-        if (q->bb) q->bb += bb;
-        q->fl &= (uint8_t)~RCC_FOLDED;
-        switch (q->op) {
-        case RCC_ICONST: case RCC_FCONST: case RCC_ADDR: case RCC_OUTARG: break;
-        case RCC_SLOT: q->a += sb; break;
-        case RCC_CALL:
-            q->a += vb;
-            if (q->imm) q->imm += sb;
-            /* fall through */
-        case RCC_RET: q->b += ab; break;
-        case RCC_PHI:
-            for (i = 0; i < q->c; i++) f->pool[pb + q->b + i] += vb;
-            q->b += pb;
-            break;
-        case RCC_PARAM:
-            i = q->depth;
-            q->op = RCC_NOP;
-            if (i == 0xffff) q->a = sret;
-            else if (!RCC_isrec(g[i].ty) || g[i].p.ref) q->a = g[i].v;
-            else q->a = -i - 1; /* a piece of a struct: loaded below */
-            break;
-        default:
-            if (q->a) q->a += vb;
-            if (q->b) q->b += vb;
-            if (q->c) q->c += vb;
-        }
-    }
-    for (b = 1; b < c->nblk; b++) {
-        RCC_Blk *q = &f->blk[bb + b];
-        if (q->first) { q->first += vb; q->last += vb; }
-        if (q->next) q->next += bb;
-        for (i = 0; i < 2; i++) if (q->succ[i]) q->succ[i] += bb;
-        q->tab += pb;
-        q->pred += pb;
-        if (!q->live) { q->npred = q->ntab = 0; continue; }
-        for (i = 0; i < q->ntab; i++) f->pool[q->tab + i] += bb;
-        for (i = 0; i < q->npred; i++) f->pool[q->pred + i] += bb;
+        if (q->op != RCC_PARAM) continue;
+        i = q->depth;
+        q->op = RCC_NOP;
+        if (i == 0xffff) q->a = sret;
+        else if (!RCC_isrec(g[i].ty) || g[i].p.ref) q->a = g[i].v;
+        else q->a = -i - 1; /* a piece of a struct: loaded below */
     }
     for (v = 1; v < c->nins; v++)
         if (f->ins[vb + v].op == RCC_NOP && f->ins[vb + v].a < 0) {

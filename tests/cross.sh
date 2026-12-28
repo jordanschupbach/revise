@@ -41,7 +41,7 @@ TBD
         cat > "$m/clang" <<SH
 #!/bin/sh
 # clang and lld as a compiler for macOS, with glibc's headers
-case " \$* " in *" -c "*) exec clang --target=arm64-apple-macos11 -U__nonnull -isystem "$RCC_ARM64_LINUX_INCLUDE_PATH" "\$@" 2>"$m/clang.log";; esac
+case " \$* " in *" -c "*) exec clang --target=arm64-apple-macos11 -fno-stack-protector -U__nonnull -isystem "$RCC_ARM64_LINUX_INCLUDE_PATH" "\$@" 2>"$m/clang.log";; esac
 i=0; args=
 for a; do case \$a in *.c) i=\$((i+1)); "\$0" -c "\$a" -o "$m/clang\$i.o" || exit; a=$m/clang\$i.o;; -shared) a=-dylib;; esac; args="\$args \$a"; done
 exec ld64.lld -arch arm64 -platform_version macos 11.0 11.0 \$args "$m/libSystem.tbd"

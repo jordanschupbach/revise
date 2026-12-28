@@ -29,6 +29,7 @@ t "separate -I and -D" "$rcc" -I inc -D N=7 a.c b.c -o prog
 code 3 ./prog; t "-D value" has out "1 - 7"
 "$rcc" -DN=7 -UN -Iinc a.c b.c -o prog; code 3 ./prog; t "-U" has out "1 - 1"
 echo 'int main(void) { return FORCED; }' > f.c
+cp b.c b.txt; t "-x" "$rcc" -x c b.txt -x none a.o -o prog
 t "-include" code 5 "$rcc" -include forced.h -run f.c
 echo 'int main(int argc, char **argv) { return argc * 10 + (argv[1][0] - 48); }' > r.c
 t "-run passes arguments" code 32 "$rcc" -run r.c 2 -c

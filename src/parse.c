@@ -99,15 +99,18 @@ static int RCC_libsym(RCC_State *S, const char *name) { return RCC_global(S, S->
 /* The link symbol of a function or a variable with static storage. */
 static int RCC_link(RCC_State *S, RCC_Decl *d) {
     if (!d->link) {
-        const char *n = d->asmname ? d->asmname : !d->name ? ".L" : S->os == RCC_MACOS ? RCC_fmt(S, "_%s", d->name->name) : d->name->name;
-        int type = d->kind == RCC_D_FUNC ? RCC_ST_FUNC : d->tls ? RCC_ST_TLS : RCC_ST_OBJ, k;
+        const char *n;
+        int type, k;
+        RCC_EXT_LINK(S, d)
+        n = d->asmname ? d->asmname : !d->name ? ".L" : S->os == RCC_MACOS ? RCC_fmt(S, "_%s", d->name->name) : d->name->name;
+        type = d->kind == RCC_D_FUNC ? RCC_ST_FUNC : d->tls ? RCC_ST_TLS : RCC_ST_OBJ;
         if (d->is_static) k = RCC_newsym(S, n, RCC_SEC_UNDEF, 0, 0, RCC_LOCAL, type);
         else k = RCC_global(S, n);
         if (!S->lsym[k].type) S->lsym[k].type = (uint8_t)type;
         if (d->weak) S->lsym[k].bind = RCC_WEAK;
         if (d->hidden) S->lsym[k].hidden = 1;
         if (d->dllexport) S->lsym[k].exported = 1;
-        S->lsym[k].decl = d;
+        if (!S->lsym[k].decl || !(S->lsym[k].decl->defined & 1)) S->lsym[k].decl = d;
         d->link = k + 1;
     }
     return d->link - 1;
@@ -116,6 +119,7 @@ static int RCC_link(RCC_State *S, RCC_Decl *d) {
 /* Called when emitted code or data refers to a symbol: functions whose output
    was delayed must now be written. */
 static void RCC_need(RCC_State *S, RCC_Decl *d) {
+    RCC_EXT_NEED(S, d)
     if (d && !d->used) {
         d->used = 1;
         if (d->body || d->fn) { d->next = S->pending; S->pending = d; }
@@ -208,9 +212,12 @@ static RCC_Node *RCC_decay(RCC_State *S, RCC_Node *n) {
     return n;
 }
 
-/* The type a bit-field promotes to, or NULL if it is too wide for that. */
+/* The type a bit-field promotes to, or NULL if it is too wide for that. The
+   value of an assignment to one counts as a bit-field too. */
 static RCC_Type *RCC_bfpromo(RCC_State *S, const RCC_Node *n) {
-    int w = n->op == RCC_N_MEMBER ? n->u.fld->bitw : -1;
+    int w;
+    while (n->op == RCC_N_COMMA || n->op == RCC_N_ASSIGN || n->op == RCC_N_ASGOP || n->op == RCC_N_POSTOP) n = n->op == RCC_N_COMMA ? n->b : n->a;
+    w = n->op == RCC_N_MEMBER ? n->u.fld->bitw : -1;
     if (w < 0 || w > 32) return NULL;
     return &S->types[w == 32 && RCC_isunsigned(S, n->ty) ? RCC_UINT : RCC_INT];
 }
@@ -400,7 +407,9 @@ static RCC_Node *RCC_coerce(RCC_State *S, RCC_Node *n, RCC_Type *t, const char *
 /* ---- initializer-independent helpers ---- */
 
 static int64_t RCC_constexpr(RCC_State *S) {
-    RCC_Node *n = RCC_cond(S);
+    RCC_Node *n;
+    RCC_EXT_CONST(S)
+    n = RCC_cond(S);
     if (n->op != RCC_N_CONST || !(RCC_isint(n->ty) || n->ty->kind == RCC_PTR)) RCC_error(S, n->loc, "expected an integer constant expression");
     return n->u.i;
 }
@@ -575,8 +584,8 @@ static const struct { const char *name; int id; } RCC_builtins[] = {
 /* Library functions that __builtin_X may name without a declaration of X.
    Signature letters: result first; p pointer, z size_t, i int, v void, d double. */
 static const char *const RCC_libfns[] = {
-    "memcpy\0pppz", "memmove\0pppz", "memset\0ppiz", "memcmp\0ippz", "strlen\0zp", "strcmp\0ipp", "strncmp\0ippz",
-    "strcpy\0ppp", "strncpy\0pppz", "strcat\0ppp", "strchr\0ppi", "strrchr\0ppi", "abort\0v", "exit\0vi", "malloc\0pz", "free\0vp", "calloc\0pzz",
+    "memcpy\0pppz", "memmove\0pppz", "memset\0ppiz", "memcmp\0ippz", "memchr\0ppiz", "strlen\0zp", "strcmp\0ipp", "strncmp\0ippz",
+    "strcpy\0ppp", "strncpy\0pppz", "strcat\0ppp", "strchr\0ppi", "strrchr\0ppi", "strstr\0ppp", "strpbrk\0ppp", "index\0ppi", "rindex\0ppi", "abort\0v", "exit\0vi", "malloc\0pz", "free\0vp", "calloc\0pzz",
     "realloc\0ppz", "printf\0ip.", "sprintf\0ipp.", "snprintf\0ipzp.", "alloca\0pz", "puts\0ip", "putchar\0ii", "floor\0dd", "ceil\0dd", "pow\0ddd", "sin\0dd", "cos\0dd", "exp\0dd", "log\0dd", "copysign\0ddd"};
 
 static int RCC_find_builtin(const RCC_Sym *y) {
@@ -1109,7 +1118,7 @@ static RCC_Node *RCC_postfix(RCC_State *S, RCC_Node *n) {
     }
 }
 
-static int RCC_getlabel(RCC_State *S, RCC_Sym *y);
+static int RCC_labeladdr(RCC_State *S, RCC_Sym *y);
 
 static RCC_Node *RCC_unary(RCC_State *S) {
     RCC_Node *n, *a;
@@ -1152,13 +1161,7 @@ static RCC_Node *RCC_unary(RCC_State *S) {
         RCC_next(S);
         if (S->tok.k != RCC_T_ID || !S->f) RCC_error(S, loc, "expected a label after '&&'");
         n = RCC_node(S, RCC_N_LABEL, S->t_voidp, NULL, NULL);
-        k = RCC_getlabel(S, S->tok.u.id);
-        n->u.i = S->labels[k].blk;
-        if (!S->labels[k].addrtaken) {
-            S->labels[k].addrtaken = 1;
-            RCC_GROW(S, S->ltaken, S->nltaken, S->cltaken);
-            S->ltaken[S->nltaken++] = S->labels[k].blk;
-        }
+        n->u.i = RCC_labeladdr(S, S->tok.u.id);
         RCC_next(S);
         return n;
     case RCC_K___extension__:

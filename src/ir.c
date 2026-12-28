@@ -246,12 +246,47 @@ static int RCC_zbits(RCC_State *S, int v) {
 
 /* Simplifies *t. Returns an equivalent existing value, or 0 after possibly
    rewriting *t into something cheaper. */
+static int RCC_un(RCC_State *S, int op, int ty, int a);
+
+/* A value with the same low n bits as v, without what only sets other bits. */
+static int RCC_lowbits(RCC_State *S, int v, int n) {
+    for (;;) {
+        const RCC_Ins *i = RCC_I(v), *b = RCC_I(i->b);
+        int k, side;
+        uint64_t m = ~(uint64_t)0 >> (64 - n);
+        if (i->op == RCC_ZX32 || i->op == RCC_SX32 || i->op == RCC_TRUNC || ((i->op == RCC_ZX16 || i->op == RCC_SX16) && n <= 16) || ((i->op == RCC_ZX8 || i->op == RCC_SX8) && n <= 8)) { v = i->a; continue; }
+        if (i->op == RCC_AND && b->op == RCC_ICONST && ((uint64_t)b->imm & m) == m) { v = i->a; continue; }
+        if (i->op != RCC_OR) return v;
+        for (k = 0; k < 2; k++) { /* is one side zero there? */
+            const RCC_Ins *q = RCC_I(side = k ? i->a : i->b);
+            const RCC_Ins *c = q->op == RCC_SHL || q->op == RCC_AND ? RCC_I(q->b) : q;
+            if (c->op != RCC_ICONST) continue;
+            if (q->op == RCC_SHL ? c->imm >= n : (q->op == RCC_AND || q == c) && !((uint64_t)c->imm & m)) break;
+        }
+        if (k == 2) return v;
+        v = side == i->a ? i->b : i->a;
+    }
+}
+
 static int RCC_simplify(RCC_State *S, RCC_Ins *t) {
+
     int op = t->op, ty = t->ty, ok, n;
     RCC_Ins *a, *b, *c;
     int64_t k;
+    if (op == RCC_BITCAST) {
+        a = RCC_I(t->a);
+        if (a->op == RCC_ICONST && !a->imm) return RCC_leaf(S, RCC_FCONST, ty, 0, 0);
+        return a->op == RCC_BITCAST && RCC_I(a->a)->ty == ty ? a->a : 0;
+    }
     if (op < RCC_ADD || op > RCC_TRUNC || (op >= RCC_FADD && op <= RCC_FSQRT)) return 0;
     a = RCC_I(t->a);
+    if (S->opt && (op == RCC_TRUNC || op == RCC_ZX8 || op == RCC_ZX16 || op == RCC_SX8 || op == RCC_SX16) && a->op != RCC_ICONST) {
+        n = RCC_lowbits(S, t->a, op == RCC_TRUNC ? 32 : op == RCC_ZX8 || op == RCC_SX8 ? 8 : 16);
+        if (n != t->a && op == RCC_TRUNC && RCC_I(n)->ty == RCC_I32) return n;
+        if (n != t->a && op != RCC_TRUNC && RCC_I(n)->ty == RCC_I64) n = RCC_un(S, RCC_TRUNC, RCC_I32, n);
+        t->a = n;
+        a = RCC_I(n);
+    }
     if (op == RCC_NEG || op == RCC_NOT || op >= RCC_SX8) {
         if (a->op == RCC_ICONST) return RCC_iconst(S, ty, RCC_foldun(op, a->imm));
         if (op == RCC_ZX8 && RCC_zbits(S, t->a) <= 8) return t->a;
@@ -329,6 +364,8 @@ static int RCC_simplify(RCC_State *S, RCC_Ins *t) {
     case RCC_SHL: case RCC_SHR: case RCC_SAR:
         k &= ty == RCC_I32 ? 31 : 63;
         if (!k) return t->a;
+        if (op == RCC_SHR && k == 32 && a->op == RCC_OR && RCC_I(a->b)->op == RCC_SHL && RCC_I(RCC_I(a->b)->b)->op == RCC_ICONST && RCC_I(RCC_I(a->b)->b)->imm == 32 &&
+            RCC_zbits(S, a->a) <= 32 && RCC_zbits(S, RCC_I(a->b)->a) <= 32) return RCC_I(a->b)->a; /* the upper half of a pair */
         if (a->op == op && (c = RCC_I(a->b))->op == RCC_ICONST && c->imm > 0 && c->imm + k < (ty == RCC_I32 ? 32 : 64)) {
             t->a = a->a;
             n = RCC_iconst(S, RCC_I32, c->imm + k);

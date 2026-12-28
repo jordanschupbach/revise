@@ -1,0 +1,16 @@
+new 1
+delete 1
+caught 13 k=1
+new[] 20 5
+~T1 delete[] 5
+caught 13
+~T0 ~T0 ~T0 
+~T0 ~T0 ~T0 ~T0 ~T0 ~T0 
+S 24
+S- 24
+~D
+~B
+127 128 255
+42 43 0 1
+1
+bad length

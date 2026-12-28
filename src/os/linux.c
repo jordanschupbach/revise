@@ -186,7 +186,7 @@ static void RCC_loadelf(RCC_State *S, const char *path, char *d, size_t n) {
         uint64_t fl = RCC_SHF(&e, i, RCC_O_FLAGS, 8), size = RCC_SHF(&e, i, RCC_O_SIZE, 8), off = RCC_SHF(&e, i, RCC_O_OFF, 8);
         int type = (int)RCC_SHF(&e, i, RCC_O_TYPE, 4), al = (int)RCC_SHF(&e, i, RCC_O_ALIGN, 8), f;
         const char *nm = names + RCC_SHF(&e, i, RCC_O_NAME, 4);
-        if (!(fl & 2) || map[i] < 0 || !strcmp(nm, ".note.gnu.property") || !strcmp(nm, ".eh_frame")) { map[i] = map[i] < 0 ? -1 : 0; continue; }
+        if (!(fl & 2) || map[i] < 0 || !strcmp(nm, ".note.gnu.property") || (!strcmp(nm, ".eh_frame") && !size)) { map[i] = map[i] < 0 ? -1 : 0; continue; }
         f = (fl & 1 ? RCC_S_WRITE : 0) | (fl & 4 ? RCC_S_EXEC : 0) | (fl & 0x400 ? RCC_S_TLS : 0) | (type == RCC_SHT_NOBITS ? RCC_S_BSS : 0);
         map[i] = RCC_findsec(S, nm, f, al ? al : 1);
         base[i] = RCC_secspace(S, map[i], size, al ? al : 1);
@@ -208,7 +208,7 @@ static void RCC_loadelf(RCC_State *S, const char *path, char *d, size_t n) {
             uint64_t val = RCC_rd(p + 8, 8), size = RCC_rd(p + 16, 8);
             type = t == 2 ? RCC_ST_FUNC : t == 1 ? RCC_ST_OBJ : t == 6 ? RCC_ST_TLS : t == 10 ? RCC_ST_IFUNC : RCC_ST_NONE;
             if (bind == 10) bind = RCC_GLOBAL; /* STB_GNU_UNIQUE */
-            sec = sh == 0 ? RCC_SEC_UNDEF : sh == 0xfff1 ? RCC_SEC_ABS : sh == 0xfff2 ? RCC_SEC_COMMON : sh < e.nsh ? map[sh] : 0;
+            sec = sh == 0 ? RCC_SEC_UNDEF : sh == 0xfff1 ? RCC_SEC_ABS : sh == 0xfff2 ? RCC_SEC_COMMON : sh < e.nsh && map[sh] > 0 ? map[sh] : RCC_SEC_UNDEF; /* also in a dropped group */
             if (sh && sh < e.nsh) val += base[sh];
             if (bind == RCC_LOCAL) { if (t != 4) sym[k] = RCC_newsym(S, nm, sec > 0 || sec == RCC_SEC_ABS ? sec : 0, val, size, RCC_LOCAL, type); continue; }
             sym[k] = RCC_global(S, nm);
@@ -231,6 +231,7 @@ static void RCC_loadelf(RCC_State *S, const char *path, char *d, size_t n) {
     for (i = 1; i < e.nsh; i++) {
         int to = (int)RCC_SHF(&e, i, RCC_O_INFO, 4);
         const char *p, *end;
+        int eh = to < e.nsh && !strcmp(names + RCC_SHF(&e, to, RCC_O_NAME, 4), ".eh_frame");
         if (RCC_SHF(&e, i, RCC_O_TYPE, 4) != RCC_SHT_RELA || to >= e.nsh || map[to] <= 0) continue;
         p = d + RCC_SHF(&e, i, RCC_O_OFF, 8);
         for (end = p + RCC_SHF(&e, i, RCC_O_SIZE, 8); p < end; p += 24) {
@@ -238,6 +239,7 @@ static void RCC_loadelf(RCC_State *S, const char *path, char *d, size_t n) {
             int et = (int)(info & 0xffffffff), sy = (int)(info >> 32);
             size_t j;
             if (!et || sy >= nsym || !sym) continue;
+            if (eh && S->lsym[sym[sy]].bind == RCC_LOCAL && !S->lsym[sym[sy]].sec) continue; /* about a function that was dropped */
             for (j = 0; j < sizeof RCC_elfrel / sizeof *RCC_elfrel; j++) if (RCC_elfrel[j].elf == et && RCC_elfrel[j].arch == S->arch) break;
             if (j == sizeof RCC_elfrel / sizeof *RCC_elfrel) RCC_error(S, 0, "%s: unsupported relocation type %d", path, et);
             RCC_addrel(S, map[to], base[to] + RCC_rd(p, 8), RCC_elfrel[j].type, sym[sy], (int64_t)RCC_rd(p + 16, 8));
@@ -375,7 +377,7 @@ static void RCC_copyalias(RCC_State *S, int sym, uint64_t at) {
     }
 }
 
-/* Reads a linker script such as glibc's libc.so: GROUP ( files... ). */
+/* Reads a linker script such as glibc's libc.so: GROUP ( files... ), or INPUT. */
 static void RCC_loadscript(RCC_State *S, const char *path, const char *p) {
     char w[1024];
     size_t n;
@@ -384,10 +386,11 @@ static void RCC_loadscript(RCC_State *S, const char *path, const char *p) {
         if (*p == '/' && p[1] == '*') { p = strstr(p, "*/"); if (!p) return; p += 2; continue; }
         n = strcspn(p, " \t\r\n(),");
         if (!n) { p++; continue; }
-        if (n < sizeof w && (*p == '/' || *p == '-')) {
+        if (n < sizeof w && (*p == '/' || *p == '-' || !strncmp(p, "lib", 3))) {
             memcpy(w, p, n);
             w[n] = 0;
             if (*p == '/') RCC_loadfile(S, RCC_strn(S, w, n));
+            else if (*p == 'l') RCC_loadopt(S, RCC_strn(S, w, n));
             else if (p[1] == 'l') RCC_loadlib(S, RCC_strn(S, w + 2, n - 2));
         }
         if (!strncmp(p, "OUTPUT_FORMAT", 13)) while (*p && *p != ')') p++;
@@ -504,12 +507,45 @@ static int RCC_secrank(const RCC_Sec *s) {
     return s->flags & RCC_S_BSS ? 5 : 4;
 }
 
+/* An index for the unwinder: the address of every function that .eh_frame
+   (section sec) describes, sorted. Returns its size, and writes it to section
+   hdr if that is not 0. */
+static int RCC_cmpaddr(const void *a, const void *b) { return *(const int32_t *)a < *(const int32_t *)b ? -1 : *(const int32_t *)a > *(const int32_t *)b; }
+static size_t RCC_ehindex(RCC_State *S, int sec, int hdr) {
+    const RCC_Buf *e = &S->sec[sec].d;
+    const RCC_Sec *t = &S->sec[RCC_TEXT];
+    uint64_t base = S->sec[sec].addr, to = hdr ? S->sec[hdr].addr : 0;
+    int32_t *v = hdr ? RCC_alloc(S, &S->perm, S->sec[hdr].d.n) : NULL;
+    size_t at, len, n = 0;
+    for (at = 0; at + 12 <= e->n; at += 4 + len) {
+        uint64_t pc;
+        len = RCC_rd(e->p + at, 4);
+        if (len < 8 || !RCC_rd(e->p + at + 4, 4)) continue; /* data shared by functions */
+        if (hdr) {
+            pc = base + at + 8 + (uint64_t)(int64_t)(int32_t)RCC_rd(e->p + at + 8, 4);
+            if (pc < t->addr || (pc >= base && pc < base + e->n)) continue;
+            v[2 * n] = (int32_t)(pc - to);
+            v[2 * n + 1] = (int32_t)(base + at - to);
+        }
+        n++;
+    }
+    if (hdr) {
+        char *p = S->sec[hdr].d.p;
+        qsort(v, n, 8, RCC_cmpaddr);
+        RCC_wr(p, 0x3b031b01, 4); /* version 1, and how the numbers are stored */
+        RCC_wr(p + 4, base - to - 4, 4);
+        RCC_wr(p + 8, n, 4);
+        for (at = 0; at < 2 * n; at++) RCC_wr(p + 12 + 4 * at, (uint32_t)v[at], 4);
+    }
+    return 12 + 8 * n;
+}
+
 static void RCC_libinit(RCC_State *S, int exe);
 
 static void RCC_elf_exe(RCC_State *S, const char *path) {
     RCC_Buf o = {0}, dyn = {0}, h = {0}, names = {0}, sym = {0}, str = {0}, b = {0};
     RCC_DynTab t;
-    int i, r, nph, dynamic, sdynsym = 0, sdynstr = 0, shash = 0, sver = 0, sneed = 0, srela = 0, sdyn = 0, sinterp = 0, nsh = 1, nrela = 0;
+    int i, r, nph, dynamic, sdynsym = 0, sdynstr = 0, shash = 0, sver = 0, sneed = 0, srela = 0, sdyn = 0, sinterp = 0, seh, shdr = 0, nsh = 1, nrela = 0;
     uint64_t base, addr, page = S->arch == RCC_X64 ? 4096 : 65536, off, segoff[3] = {0}, segaddr[3] = {0}, segfile[3] = {0}, segmem[3] = {0};
     uint64_t tlsaddr = 0, tlsoff = 0, tlsfile = 0, tlsmem = 0, tlsal = 1;
     RCC_LSym *en;
@@ -558,9 +594,14 @@ static void RCC_elf_exe(RCC_State *S, const char *path) {
         sdyn = RCC_newsec(S, ".dynamic", RCC_S_WRITE, 8);
         RCC_secspace(S, sdyn, dyn.n + 24 * 16, 8);
     }
+    for (seh = S->nsec - 1; seh && strcmp(S->sec[seh].name, ".eh_frame"); seh--) {}
+    if (seh) {
+        shdr = RCC_newsec(S, ".eh_frame_hdr", 0, 4);
+        RCC_secspace(S, shdr, RCC_ehindex(S, seh, 0), 4);
+    }
     /* layout */
     base = S->pie ? 0 : 0x400000;
-    nph = 3 + (dynamic ? 1 : 0) + (sinterp ? 2 : 0) + 1 + (S->sec[RCC_TDATA].d.n + S->sec[RCC_TBSS].d.n ? 1 : 0);
+    nph = 3 + (seh ? 1 : 0) + (dynamic ? 1 : 0) + (sinterp ? 2 : 0) + 1 + (S->sec[RCC_TDATA].d.n + S->sec[RCC_TBSS].d.n ? 1 : 0);
     off = 64 + 56 * (uint64_t)nph;
     addr = base + off;
     segaddr[0] = base;
@@ -606,6 +647,7 @@ static void RCC_elf_exe(RCC_State *S, const char *path) {
     if (srela && !dynamic) { RCC_SETSYM("__rela_iplt_start", S->sec[srela].addr); RCC_SETSYM("__rela_iplt_end", S->sec[srela].addr + S->sec[srela].d.n); }
 #undef RCC_SETSYM
     RCC_applyrels(S, base);
+    if (seh) RCC_ehindex(S, seh, shdr);
     for (r = 0; r < 2; r++) /* resolver calls come last, when everything they use is ready */
         for (i = 0; i < S->ndr; i++) {
             RCC_DynRel *d = &S->dr[i];
@@ -665,6 +707,7 @@ static void RCC_elf_exe(RCC_State *S, const char *path) {
     for (i = 0; i < 3; i++) RCC_PHDR(1, i == 0 ? 4 : i == 1 ? 5 : 6, segoff[i], segaddr[i], segfile[i], segmem[i], page);
     if (dynamic) RCC_PHDR(2, 6, S->sec[sdyn].foff, S->sec[sdyn].addr, dyn.n + 16, dyn.n + 16, 8);
     if (tlsmem) RCC_PHDR(7, 4, tlsoff, tlsaddr, tlsfile, tlsmem, tlsal);
+    if (seh) RCC_PHDR(0x6474e550, 4, S->sec[shdr].foff, S->sec[shdr].addr, S->sec[shdr].d.n, S->sec[shdr].d.n, 4);
     RCC_PHDR(0x6474e551, 6, 0, 0, 0, 0, 16);
 #undef RCC_PHDR
     /* contents, then section headers for the benefit of tools */
@@ -686,7 +729,7 @@ static void RCC_elf_exe(RCC_State *S, const char *path) {
             /* .dynstr directly follows .dynsym, which directly follows .hash */
             RCC_elfshdr(S, &h, &names, s->name, ty, RCC_shflags(s), s->addr, s->foff, s->d.n,
                         i == shash ? s->osec + 1 : i == sdynsym ? s->osec + 1 : i == sdyn || i == sneed ? S->sec[sdynstr].osec : i == srela || i == sver ? (dynamic ? S->sec[sdynsym].osec : 0) : 0,
-                        i == sdynsym ? 1 : i == sneed ? t.nneed : 0, s->align, i == sdynsym || i == srela ? 24 : i == sdyn ? 16 : 0);
+                        i == sdynsym ? 1 : i == sneed ? t.nneed : 0, s->align, i == sdynsym || i == srela ? 24 : i == sdyn ? 16 : i == sver ? 2 : 0);
         }
     if (S->dbg) { /* -g keeps the full symbol table */
         int nl = 1, nstart;
@@ -726,6 +769,7 @@ static void RCC_libinit(RCC_State *S, int exe) {
     if (S->nostdlib) return;
     if (exe && !S->shared) RCC_loadreq(S, S->pie ? "Scrt1.o" : "crt1.o");
     RCC_loadreq(S, "crti.o");
+    RCC_EXT_LIBS(S)
     for (i = 0; i < 2; i++) { /* a static libc and libgcc need each other */
         RCC_loadlib(S, "c");
         RCC_loadopt(S, "libgcc.a");

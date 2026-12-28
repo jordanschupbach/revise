@@ -4,7 +4,8 @@
 
    Symbols come from the image's dylibs, then from glibc without the leading
    '_'. Apple passes variadic arguments on the stack, so the printf family gets
-   entry points that build glibc's va_list from the stack. */
+   entry points that build glibc's va_list from the stack. For C++ programs,
+   link it with libstdc++, which then stands in for Apple's C++ library. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdarg.h>
@@ -55,9 +56,43 @@ __asm__("e_printf: mov x1, sp\n b v_printf\n"
         "e_snprintf: mov x3, sp\n b v_snprintf\n"
         "e_sscanf: mov x2, sp\n b v_sscanf\n"
         "e_open: mov x2, sp\n b v_open\n"
-        "e_tlv: ldr x16, [x0, 8]\n ldr x0, [x0, 16]\n add x0, x0, x16\n ret\n"); /* may change only x0, x16, x17 */
+        /* may change only x0, x16, x17 */
+        "e_tlv: stp x29, x30, [sp, -16]!\n mov x29, sp\n"
+        " stp x1, x2, [sp, -16]!\n stp x3, x4, [sp, -16]!\n stp x5, x6, [sp, -16]!\n stp x7, x8, [sp, -16]!\n stp x9, x10, [sp, -16]!\n"
+        " stp x11, x12, [sp, -16]!\n stp x13, x14, [sp, -16]!\n stp x15, x18, [sp, -16]!\n"
+        " stp q0, q1, [sp, -32]!\n stp q2, q3, [sp, -32]!\n stp q4, q5, [sp, -32]!\n stp q6, q7, [sp, -32]!\n"
+        " stp q16, q17, [sp, -32]!\n stp q18, q19, [sp, -32]!\n stp q20, q21, [sp, -32]!\n stp q22, q23, [sp, -32]!\n"
+        " stp q24, q25, [sp, -32]!\n stp q26, q27, [sp, -32]!\n stp q28, q29, [sp, -32]!\n stp q30, q31, [sp, -32]!\n"
+        " bl v_tlv\n"
+        " ldp q30, q31, [sp], 32\n ldp q28, q29, [sp], 32\n ldp q26, q27, [sp], 32\n ldp q24, q25, [sp], 32\n"
+        " ldp q22, q23, [sp], 32\n ldp q20, q21, [sp], 32\n ldp q18, q19, [sp], 32\n ldp q16, q17, [sp], 32\n"
+        " ldp q6, q7, [sp], 32\n ldp q4, q5, [sp], 32\n ldp q2, q3, [sp], 32\n ldp q0, q1, [sp], 32\n"
+        " ldp x15, x18, [sp], 16\n ldp x13, x14, [sp], 16\n ldp x11, x12, [sp], 16\n"
+        " ldp x9, x10, [sp], 16\n ldp x7, x8, [sp], 16\n ldp x5, x6, [sp], 16\n ldp x3, x4, [sp], 16\n ldp x1, x2, [sp], 16\n"
+        " ldp x29, x30, [sp], 16\n ret\n");
+
+extern void __register_frame(void *) __attribute__((weak));
+extern int __cxa_thread_atexit(void (*)(void *), void *, void *) __attribute__((weak));
+/* Apple's constructors return their object, and clang counts on it */
+extern void rterr(void *, const char *) __asm__("_ZNSt13runtime_errorC2EPKc") __attribute__((weak));
+void *v_rterr(void *self, const char *s) { rterr(self, s); return self; }
+static void special_of(void) {}
+void v_tlv_atexit(void (*f)(void *), void *p) { __cxa_thread_atexit(f, p, (void *)special_of); }
+/* thread-local data: a copy per thread of an image; a descriptor's second word is that image's number */
+static struct { char *data; size_t n; } tls_image[16];
+static int ntls;
+static __thread char *tls_copy[16];
+char *v_tlv(uint64_t *d) {
+    uint64_t i = d[1];
+    if (!tls_copy[i]) {
+        tls_copy[i] = aligned_alloc(64, (tls_image[i].n + 127) & ~(size_t)63);
+        memcpy(tls_copy[i], tls_image[i].data, tls_image[i].n);
+    }
+    return tls_copy[i] + d[2];
+}
 
 static const struct { const char *name; void *addr; } special[] = {
+    {"__tlv_atexit", v_tlv_atexit}, {"__ZNSt13runtime_errorC2EPKc", v_rterr},
     {"_printf", e_printf}, {"_fprintf", e_fprintf}, {"_sprintf", e_sprintf}, {"_snprintf", e_snprintf}, {"_sscanf", e_sscanf}, {"_open", e_open},
     {"_vprintf", v_printf}, {"_vfprintf", v_fprintf}, {"_vsprintf", v_sprintf}, {"_vsnprintf", v_snprintf}, {"__tlv_bootstrap", e_tlv},
     {"_sys_icache_invalidate", v_flush}, {"_strtold", strtod}, {"dyld_stub_binder", e_tlv} /* never called: everything is bound at once */};
@@ -115,14 +150,18 @@ static void rebase(Image *im) {
     uint8_t *at = NULL;
     while (p < end) {
         int op = *p & 0xf0, imm = *p & 15;
-        uint64_t n = (uint64_t)imm;
+        uint64_t n = (uint64_t)imm, skip;
         p++;
         if (!op) break;
         if (op == 0x10) continue;
         if (op == 0x20) { at = im->seg[imm] + uleb(&p); continue; }
-        if (op == 0x60) n = uleb(&p);
+        if (op == 0x30) { at += uleb(&p); continue; }
+        if (op == 0x40) { at += 8 * imm; continue; }
+        if (op == 0x60 || op == 0x80) n = uleb(&p);
+        else if (op == 0x70) n = 1;
         else if (op != 0x50) die("rebase opcode", im->name);
-        for (; n--; at += 8) *(uint64_t *)at += (uint64_t)im->slide;
+        skip = op >= 0x70 ? uleb(&p) : 0;
+        for (; n--; at += 8 + skip) *(uint64_t *)at += (uint64_t)im->slide;
     }
 }
 
@@ -145,7 +184,13 @@ static void bind(Image *im, int lazy) {
         case 0x50: break;
         case 0x60: add = sleb(&p); break;
         case 0x70: at = im->seg[imm] + uleb(&p); break;
-        case 0x90: { char *v = lookup(im, ord, sym, weak); *(char **)at = v ? v + add : NULL; at += 8; break; }
+        case 0x80: at += uleb(&p); break;
+        case 0x90: case 0xa0: case 0xb0: case 0xc0: {
+            char *v = lookup(im, ord, sym, weak);
+            uint64_t n = op == 0xc0 ? uleb(&p) : 1, skip = op == 0xa0 || op == 0xc0 ? uleb(&p) : op == 0xb0 ? 8 * (uint64_t)imm : 0;
+            for (; n--; at += 8 + skip) *(char **)at = v ? v + add : NULL;
+            break;
+        }
         default: die("bind opcode", im->name);
         }
     }
@@ -200,14 +245,17 @@ static Image *load(const char *path) {
                 uint8_t *a = (uint8_t *)(*(uint64_t *)(s + 32) + (uint64_t)im->slide);
                 uint64_t sz = *(uint64_t *)(s + 40), m;
                 uint32_t type = *(uint32_t *)(s + 64) & 255;
+                if (!k && __register_frame && !strncmp((char *)s, "__eh_frame", 16)) __register_frame(a);
                 if (!k && (type == 0x11 || type == 0x12)) {
                     if (!tls) tls = a;
                     tlsn = (size_t)(a + sz - tls);
                 }
                 if (k && type == 0x13) {
-                    char *copy = aligned_alloc(64, (tlsn + 127) & ~(size_t)63);
-                    memcpy(copy, tls, tlsn);
-                    for (m = 0; m < sz; m += 24) *(char **)(a + m + 8) = copy;
+                    if (ntls == 16) die("too many images with thread-local data:", path);
+                    tls_image[ntls].data = (char *)tls;
+                    tls_image[ntls].n = tlsn;
+                    for (m = 0; m < sz; m += 24) *(uint64_t *)(a + m + 8) = (uint64_t)ntls;
+                    ntls++;
                 }
             }
         }

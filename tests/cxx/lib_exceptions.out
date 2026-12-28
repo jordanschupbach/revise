@@ -1,0 +1,28 @@
+at: out_of_range
+map: out_of_range
+ctor: seven
+live 0
+copy: copy 13
+live 0
+deep: deep xxx!
+func: bad_function_call
+init: seven
+init: seven
+alloc: bad_alloc
+sort: unknown
+rethrow: deep xxx!
+ptr: kept!
+new: seven
+guard ret 0
+guard ret 0
+live 0 quiet 0 8 ret 1 2
+outer
+  inner
+B 6
+A 1
+A* 6
+bad_cast
+0
+guard loop 0
+guard loop 0
+guard loop 0
