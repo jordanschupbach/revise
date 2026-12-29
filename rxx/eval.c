@@ -542,6 +542,7 @@ static int RCC_xscanaddr(RCC_State *S, const char *p, int64_t size, RCC_CRel **r
         q->add = RCC_xpoff(v);
         q->link = RCC_xpobj(v) - RCC_PSYM;
         q->d = S->lsym[q->link].decl;
+        if (q->d && q->d->tls) { if (!S->x->why) S->x->why = "it contains the address of a thread_local variable"; return 0; } /* another one in each thread */
         *pr = q;
         pr = &q->next;
     }

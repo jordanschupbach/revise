@@ -157,6 +157,7 @@ static void RCC_xstmt(RCC_State *S);
 static void RCC_xblock(RCC_State *S);
 static RCC_Node *RCC_xstmtexpr(RCC_State *S);
 static RCC_Node *RCC_xthis(RCC_State *S, uint32_t loc);
+static RCC_Node *RCC_xfindcap(RCC_State *S, const RCC_Decl *d);
 static int RCC_xiscapture(RCC_State *S, RCC_Decl *d, RCC_Node **n);
 static RCC_Node *RCC_xascaptured(RCC_State *S, RCC_Node *n);
 static void RCC_xlambdafn(RCC_State *S, RCC_Dcl *dc, RCC_Decl *a, RCC_Decl *t, const RCC_Targ *args, int n, int dep);

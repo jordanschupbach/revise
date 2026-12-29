@@ -42,6 +42,11 @@ t "-MMD leaves out system headers" not has a.d "stdio.h"
 "$rcc" -MD -Iinc -c a.c -o a.o
 t "-MD lists system headers" has a.d "stdio.h"
 
+mkdir -p once/a once/b; printf '#pragma once\nenum { X = 1 };\n' > once/x.h; printf '#pragma once\n#include "v.h"\n' | tee once/a/f.h > once/b/f.h # alike, but not the same
+echo 'enum { A = 2 };' > once/a/v.h; echo 'enum { B = 4 };' > once/b/v.h
+printf '#include "x.h"\n#include "a/../x.h"\n#include "a/f.h"\n#include "b/f.h"\nint main(void) { return X + A + B; }\n' > once/m.c
+t "#pragma once by another path" code 7 "$rcc" -run once/m.c
+
 echo 'int main(void) { char *p = 5; return p == 0; }' > w.c
 t "warning is no error" code 0 "$rcc" -c w.c
 t "warning text" has out "w.c:1:28: warning:"

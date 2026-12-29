@@ -42,6 +42,13 @@ for o in -O0 -O2; do
         ok "archive $o" "$($rcc $o tests/link/use.c "$d/libs.a" -o "$d/f.exe" 2>&1 && go "$d/f.exe")" "$want"
     fi
 done
+if [ -n "${WINDOWS:-}" ]; then # functions to call when threads start and end, in the order of the sections' names
+    $rcc tests/link/tls_calls.c -o "$d/tc.exe" && ok "callbacks" "$(go "$d/tc.exe")" 12
+    if have "$other"; then
+        "$other" -c tests/link/tls_calls.c -o "$d/tc1.o" && $rcc "$d/tc1.o" -o "$d/tc1.exe" && ok "callbacks from $other" "$(go "$d/tc1.exe")" 12
+        $rcc -c tests/link/tls_calls.c -o "$d/tc2.o" && "$other" "$d/tc2.o" -o "$d/tc2.exe" && ok "callbacks for $other" "$(go "$d/tc2.exe")" 12
+    fi
+fi
 $rcc tests/link/use.c -o "$d/u" 2>"$d/log" && fail=1
 grep -q "undefined symbols*: '_\?lib_" "$d/log" && echo "link undefined symbol: ok" || { echo "link undefined symbol: FAILED"; fail=1; }
 exit $fail

@@ -1197,12 +1197,20 @@ static RCC_File *RCC_findfile(RCC_State *S, uint32_t loc, const char *name, int 
     return f;
 }
 
+/* Has f been read under another name, such as a/../x.h, and said #pragma once? */
+static int RCC_isrepeat(RCC_State *S, const RCC_File *f) {
+    const RCC_File *o;
+    for (o = S->files; o; o = o->next) if (o->once && o != f && o->size == f->size && RCC_samefile(o->path, f->path)) return 1;
+    return 0;
+}
+
 static int RCC_include(RCC_State *S, uint32_t loc, const char *name, int len, int quoted, int next, int probe) {
     RCC_File *f = RCC_findfile(S, loc, name, len, quoted, next);
     if (probe) return f != NULL;
     if (!f) RCC_error(S, loc, "cannot find header '%.*s'", len, name);
     if (f->dir >= S->nuserinc) f->sys = 1;
     if (f->once || (f->guard && f->guard->macro)) return 1;
+    if (RCC_isrepeat(S, f)) { f->once = 1; return 1; }
     RCC_push_file(S, f);
     return 1;
 }

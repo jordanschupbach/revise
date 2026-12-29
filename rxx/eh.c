@@ -227,11 +227,11 @@ static void RCC_xemiteh(RCC_State *S, const struct RCC_Eh *e, RCC_Func *f) {
 /* The libraries that C++ programs need besides those of C. */
 static void RCC_xlibs(RCC_State *S) {
     const char *name = S->cxxlib ? S->cxxlib + 3 : S->os == RCC_MACOS ? "c++" : "stdc++";
-    static const char *const win[] = {"libgcc_eh.a", "libmcfgthread.dll.a", "libpthread.a", "libntdll.a"}; /* whichever threads GCC was built with */
+    static const char *const win[] = {"libgcc_eh.a", "libmcfgthread.a", "libmcfgthread.dll.a", "libpthread.a", "libntdll.a"}; /* whichever threads GCC was built with */
     int i;
     if (S->os == RCC_WINDOWS) { /* no DLL that would have to come with the program */
         if (!RCC_loadopt(S, RCC_fmt(S, "lib%s.a", name))) RCC_loadlib(S, name);
-        for (i = 0; i < 4; i++) RCC_loadopt(S, win[i]);
+        for (i = 0; i < 5; i++) if (RCC_loadopt(S, win[i]) && i == 1) i++; /* one of the two mcfgthreads */
         return;
     }
     if (S->os == RCC_MACOS) { RCC_loadlib(S, name); return; }
@@ -255,7 +255,7 @@ static void RCC_xwinboot(RCC_State *S) {
         "static D *make(void (*f)(void *), void *p) { D *d = malloc(sizeof *d); if (d) { d->f = f; d->p = p; } return d; }\n"
         "static void pop(void) { D *d = InterlockedPopEntrySList(&list); if (d) { d->f(d->p); free(d); } }\n"
         "#if defined DLL || defined MEM\nstatic void all(void) { D *d; while ((d = InterlockedPopEntrySList(&list)) != 0) { d->f(d->p); free(d); } }\n#endif\n"
-        "int __cxa_atexit(void (*f)(void *), void *p, void *dso) {\n"
+        "__attribute__((weak)) int __cxa_atexit(void (*f)(void *), void *p, void *dso) {\n"
         "    D *d = make(f, p); if (!d) return -1;\n"
         "    d = InterlockedPushEntrySList(&list, d);\n"
         "#ifdef MEM\n    return 0;\n#elif defined DLL\n    return d ? 0 : atexit(all);\n#else\n    return atexit(pop);\n#endif\n}\n"
@@ -263,7 +263,7 @@ static void RCC_xwinboot(RCC_State *S) {
         "static _Thread_local D *mine; static unsigned long key;\n"
         "void RCC_threadend(void) { D *d; while ((d = mine) != 0) { mine = d->next; d->f(d->p); free(d); } }\n"
         "static void ended(void *p) { RCC_threadend(); }\n"
-        "int __cxa_thread_atexit(void (*f)(void *), void *p, void *dso) {\n"
+        "__attribute__((weak)) int __cxa_thread_atexit(void (*f)(void *), void *p, void *dso) {\n"
         "    D *d = make(f, p); if (!d) return -1;\n"
         "    if (!key) key = FlsAlloc(ended) + 1;\n"
         "    FlsSetValue(key - 1, d); d->next = mine; mine = d; return 0;\n}\n#endif\n";

@@ -527,6 +527,45 @@ static void RCC_ownimports(RCC_State *S) {
     }
 }
 
+static int RCC_groupcmp(const void *a, const void *b) {
+    const RCC_Sec *x = *(RCC_Sec *const *)a, *y = *(RCC_Sec *const *)b;
+    int c = strcmp(x->name, y->name);
+    return c ? c : x < y ? -1 : 1;
+}
+
+/* The C runtime finds the ends of its lists of functions by their names: the
+   sections .CRT$* must follow each other in that order. Returns the symbol of the
+   first function in .CRT$XL*, to be called when threads start and end, or 0. */
+static int RCC_crtlists(RCC_State *S) {
+    RCC_Sec **v = RCC_alloc(S, &S->perm, (size_t)S->nsec * sizeof *v);
+    uint64_t *base = RCC_alloc(S, &S->perm, (size_t)S->nsec * sizeof *base), first = 0;
+    int i, j, k, n = 0, to, last = -1, any = 0;
+    for (i = RCC_NSTDSEC; i < S->nsec; i++) if (!strncmp(S->sec[i].name, ".CRT$", 5)) n++;
+    if (!n) return 0;
+    to = RCC_newsec(S, ".CRT", RCC_S_WRITE, 8); /* may move S->sec */
+    for (i = RCC_NSTDSEC, n = 0; i < to; i++) if (!strncmp(S->sec[i].name, ".CRT$", 5)) v[n++] = &S->sec[i];
+    qsort(v, (size_t)n, sizeof *v, RCC_groupcmp);
+    for (i = 0; i < n; i++) if (!strncmp(v[i]->name, ".CRT$XL", 7)) last = i;
+    for (i = 0; i < n; i++) {
+        RCC_Sec *s = v[i];
+        uint64_t at = base[s - S->sec] = RCC_secspace(S, to, s->d.n, 8);
+        if (s->d.n) memcpy(S->sec[to].d.p + at, s->d.p, s->d.n);
+        for (j = 0; j < s->nrel; j++) {
+            RCC_Rel r = s->rel[j];
+            RCC_addrel(S, to, at + r.off, r.type, r.sym, r.add);
+            if (!strncmp(s->name, ".CRT$XL", 7) && (!any || at + r.off < first)) { first = at + r.off; any = 1; }
+        }
+        s->nrel = 0;
+        s->d.n = 0;
+        if (i == last) RCC_secspace(S, to, 8, 8); /* the end of the list */
+    }
+    for (k = 1; k < S->nlsym; k++) {
+        RCC_LSym *y = &S->lsym[k];
+        if (y->sec >= RCC_NSTDSEC && y->sec < to && !strncmp(S->sec[y->sec].name, ".CRT$", 5)) { y->val += base[y->sec]; y->sec = to; }
+    }
+    return any ? RCC_newsym(S, "", to, first, 0, RCC_LOCAL, 0) : 0;
+}
+
 static void *RCC_hostsym(RCC_State *S, const char *name);
 static void RCC_ownexit(RCC_State *S, int need);
 
@@ -552,7 +591,7 @@ static void RCC_pe_exe(RCC_State *S, const char *path) {
     static const char *const names[] = {".rdata", ".text", ".data", ".reloc"};
     static const uint32_t flags[] = {0x40000040, 0x60000020, 0xc0000040, 0x42000040};
     RCC_Buf o = {0}, rel = {0};
-    int i, r, g, dir, edir = 0, tls = 0, seg = -1, entry;
+    int i, r, g, dir, edir = 0, tls = 0, seg = -1, entry, calls;
     uint64_t base = S->shared ? 0x180000000 : 0x140000000, addr = base + 0x1000, off = 0x400, va[4] = {0}, foff[4] = {0}, fsz[4] = {0}, msz[4] = {0}, tstart = 0, tend = 0, tzero = 0;
     char *h;
     S->pie = 1;
@@ -564,14 +603,15 @@ static void RCC_pe_exe(RCC_State *S, const char *path) {
     RCC_ownimports(S);
     RCC_boundaries(S);
     { static const char *const bases[] = {"__ImageBase", "__image_base__"}; for (i = 0; i < 2; i++) RCC_special(S, bases[i], RCC_SEC_ABS, base); }
-    if (S->sec[RCC_TDATA].d.n + S->sec[RCC_TBSS].d.n) { /* the directory for thread-local data */
+    calls = RCC_crtlists(S);
+    if (calls || S->sec[RCC_TDATA].d.n + S->sec[RCC_TBSS].d.n) { /* the directory for thread-local data */
         tls = RCC_newsec(S, ".tlsdir", 0, 8);
         RCC_secspace(S, tls, 40, 8);
         i = RCC_global(S, "_tls_index");
         if (S->lsym[i].sec == RCC_SEC_UNDEF) { S->lsym[i].val = RCC_secspace(S, RCC_BSS, 4, 4); S->lsym[i].sec = RCC_BSS; }
         RCC_addrel(S, tls, 16, RCC_R_ABS64, i, 0);
-        RCC_secspace(S, RCC_RODATA, 8, 8); /* an empty list of callbacks */
-        RCC_addrel(S, tls, 24, RCC_R_ABS64, RCC_newsym(S, "", RCC_RODATA, S->sec[RCC_RODATA].d.n - 8, 0, RCC_LOCAL, 0), 0);
+        if (!calls) calls = RCC_newsym(S, "", RCC_RODATA, RCC_secspace(S, RCC_RODATA, 8, 8), 0, RCC_LOCAL, 0); /* an empty list */
+        RCC_addrel(S, tls, 24, RCC_R_ABS64, calls, 0);
     }
     if (S->shared) edir = RCC_exports(S, path);
     dir = RCC_imports(S);

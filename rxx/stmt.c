@@ -1339,14 +1339,20 @@ static RCC_Node *RCC_xthis(RCC_State *S, uint32_t loc) {
     return RCC_num(S, RCC_xptr(S, S->x->c.thisty), 0);
 }
 
+/* The lambda's own copy of d, or its reference to it. */
+static RCC_Node *RCC_xfindcap(RCC_State *S, const RCC_Decl *d) {
+    RCC_Lam *l = S->x->c.lam;
+    int i;
+    if (l && S->x->fn.thisd) for (i = 0; i < l->ncap; i++) if (l->cap[i].from == d || (l->cap[i].old == d && d)) return RCC_xcapnode(S, &l->cap[i], S->tok.loc);
+    return NULL;
+}
+
 /* Is the local variable d one of an enclosing function? Then *n is how the
    current one gets at it. */
 static int RCC_xiscapture(RCC_State *S, RCC_Decl *d, RCC_Node **n) {
-    RCC_Lam *l = S->x->c.lam;
-    int i;
     if (d->leaffn == S->fnid) return 0;
     if (S->x->c.uneval) return 0;
-    if (l && S->x->fn.thisd) for (i = 0; i < l->ncap; i++) if (l->cap[i].from == d || (l->cap[i].old == d && d)) { *n = RCC_xcapnode(S, &l->cap[i], S->tok.loc); return 1; }
+    if ((*n = RCC_xfindcap(S, d)) != NULL) return 1;
     if (d->cbuf && !(S->x->fn.inceval && S->x->amp == RCC_POS(S) - 1)) { *n = RCC_xconstnode(S, d); if (*n) { (*n)->loc = S->tok.loc; return 1; } }
     if (S->x->fn.inceval) { /* it has an address, but no known value */
         int s = d->outslot;
@@ -1432,12 +1438,11 @@ static int RCC_xhascap(const RCC_Lam *l, const RCC_Decl *d) { int i; for (i = 0;
 /* The type of the captured variable, seen from here. */
 static void RCC_xcapvar(RCC_State *S, RCC_Lam *l, RCC_Sym *y, RCC_Decl *d, int byref, uint32_t loc) {
     RCC_Type *t;
-    if (d->kind == RCC_D_BIND) {
+    if (d->kind == RCC_D_BIND) { /* the element alone, not the object around it */
         if (d->alt->kind != RCC_D_LOCAL) return;
-        d = d->alt;
-        if (byref || d->ty->ref) byref = 1;
-    }
-    if (d->kind != RCC_D_LOCAL || RCC_xhascap(l, d)) return;
+        if (byref && d->fld && d->fld->bitw >= 0) d = d->alt; /* there are no references to bit-fields */
+    } else if (d->kind != RCC_D_LOCAL) return;
+    if (RCC_xhascap(l, d)) return;
     t = RCC_xnoref(d->ty);
     RCC_xaddcap(S, l, y, d, byref, 0, byref ? RCC_xref(S, t, 1) : t, NULL, loc);
 }
@@ -1651,7 +1656,7 @@ static RCC_Node *RCC_xlambda(RCC_State *S) {
                 if (i >= lk.d->nelem) continue;
                 lk.d = lk.d->elems[i];
             }
-            if (lk.d->kind == RCC_D_BIND) lk.d = lk.d->alt;
+            if (lk.d->kind == RCC_D_BIND && cp->from->kind != RCC_D_BIND) lk.d = lk.d->alt;
             if (lk.d != cp->from) { cp->old = cp->from; cp->from = lk.d; }
         }
     }

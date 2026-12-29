@@ -21,6 +21,21 @@ template <int P> bool C<P>::g() { return false; }
 template <> bool C<1>::g() { return true; }
 } // namespace N
 template struct N::A<short>;
+struct Loud { // not trivial, so that D's functions have something to do
+    int v = 1;
+    Loud() {}
+    Loud(const Loud &o) : v(o.v + 1) {}
+    Loud &operator=(const Loud &o) { v = o.v + 10; return *this; }
+    ~Loud() { printf("~%d\n", v); }
+};
+template <class T> struct D { // "= default" functions come from no other file
+    T t;
+    D() = default;
+    D(const D &) = default;
+    D &operator=(const D &) = default;
+    ~D() = default;
+};
+extern template struct D<Loud>;
 int main() {
     N::C<0> a;
     N::C<1> b;
@@ -31,4 +46,6 @@ int main() {
     x.w = 1;
     x.v = 2;
     printf("%d\n", x.w + x.v);
+    D<Loud> d, e(d);
+    d = e;
 }

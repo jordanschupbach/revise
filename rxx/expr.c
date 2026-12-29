@@ -433,8 +433,8 @@ static RCC_Node *RCC_xuse(RCC_State *S, RCC_Decl *d, uint32_t loc) {
         n->loc = loc;
         return n;
     case RCC_D_BIND: /* structured bindings and members of local anonymous unions */
-        n = RCC_xbinding(S, d, loc);
-        return n;
+        if (d->alt->kind == RCC_D_LOCAL && !S->x->c.uneval && d->alt->lc != S->x->c.lc && d->alt->leaffn != S->fnid && (n = RCC_xfindcap(S, d)) != NULL) return n;
+        return RCC_xbinding(S, d, loc);
     case RCC_D_VAR: case RCC_D_LOCAL:
         if (d->kind == RCC_D_VAR && d->ty && !d->cstate && RCC_xhasauto(d->ty)) RCC_xneedvar(S, d);
         if (!d->ty || d->ty->xk == RCC_XK_AUTO) RCC_error(S, loc, "'%s' is used in its own initializer", d->name->name);

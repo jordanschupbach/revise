@@ -2,7 +2,7 @@
 # tried from Linux, and objects mixed with those of another compiler there. A
 # result is right if it is the one in tests/cxx, or what the other compiler's
 # program prints (types differ in size). Systems whose tools are missing are skipped.
-rxx=$1 dir=$2; fail=0; ulimit -c 0; unset RCC_RPATH
+rxx=$1; mkdir -p "$2"; dir=$(cd "$2" && pwd); fail=0; ulimit -c 0; unset RCC_RPATH
 have() { for i; do command -v "$i" >/dev/null || return 1; done; }
 incs() { "$1" -x c++ -E -v /dev/null 2>&1 | sed -n 's/^ \(\/.*c++.*\)/\1/p' | while read -r i; do (cd "$i" && pwd); done | tr '\n' ':'; } # where a compiler has its C++ headers
 libs() { "$1" '-###' x.cpp -o x 2>&1 | grep -o ' "*-L[^ "]*' | sed 's/.*-L//' | while read -r i; do (cd "$i" 2>/dev/null && pwd); done | awk '!a[$0]++' | tr '\n' ':'; }
@@ -65,7 +65,7 @@ if have wine $win-g++; then
         DIR=$dir/cxx-windows-x64; export DIR
         $rxx --target=x86_64-windows -O2 rxx/rxx.c -o "$DIR/r++.exe" || fail=1
         RCC_INCLUDE_PATH=$(paths "$RCC_X64_WINDOWS_INCLUDE_PATH") RCC_LIBRARY_PATH=$(paths "$RCC_X64_WINDOWS_LIBRARY_PATH") RCC_CXX_INCLUDE_PATH=$(paths "$RCC_X64_WINDOWS_CXX_INCLUDE_PATH"); export RCC_INCLUDE_PATH RCC_LIBRARY_PATH RCC_CXX_INCLUDE_PATH
-        ls tests/cxx/*.cpp | grep -v /tls.cpp | xargs -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" -I{} bash -c 'b=$(basename {} .cpp); p=$DIR/$b.mem; timeout 60 wine "$DIR/r++.exe" -w $(sed -n "1,9s/.*flags: \([^*]*\).*/\1/p" {}) -O1 -run {} 2>"$p.err" | tr -d "\r" > "$p"
+        grep -L "skip-run:" tests/cxx/*.cpp | xargs -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" -I{} bash -c 'b=$(basename {} .cpp); p=$DIR/$b.mem; timeout 60 wine "$DIR/r++.exe" -w $(sed -n "1,9s/.*flags: \([^*]*\).*/\1/p" {}) -O1 -run {} 2>"$p.err" | tr -d "\r" > "$p"
             cmp -s "$p" tests/cxx/$b.out || cmp -s "$p" "$DIR/$b-O0.out" && echo ok || echo "$b from memory: FAILED: $(head -1 "$p.err" | cut -c1-200)"' > "$DIR/memlog"
         grep -v ^ok "$DIR/memlog" && fail=1
         echo "windows-x64, as a Windows program, from memory: $(grep -c ^ok "$DIR/memlog") C++ tests ok"

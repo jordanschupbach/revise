@@ -190,7 +190,7 @@ typedef struct RCC_Scp {
     RCC_Decl **bind; int nbind; /* template parameters and their arguments */
     struct RCC_Scp **use; int nuse, cuse; /* using directives and inline namespaces */
     struct RCC_Lctx *lcur;   /* the set in which bind is visible now */
-    struct RCC_Scp *fsc;     /* classes: friends that only argument-dependent lookup finds */
+    struct RCC_Scp *fsc;     /* friends that nothing else has declared: only argument-dependent lookup finds them */
     RCC_Decl **snap; int nsnap, pidx; /* local classes: the names visible around them */
     struct RCC_Tags *tags;
     int busy;

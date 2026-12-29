@@ -379,6 +379,11 @@ static int RCC_libcall(RCC_State *S, const char *name, int retty, int a, int b) 
 
 static int RCC_try_inline(RCC_State *S, RCC_Decl *d, RCC_GArg *g, int n, RCC_Type *ret, int *res);
 
+/* Is d this function of the C library, and not another one of that name? */
+static int RCC_isclib(RCC_State *S, RCC_Decl *d, const char *name) {
+    return !strcmp(d->name->name, name) && !(d->defined & 1) && !d->is_static && !strcmp(S->lsym[RCC_link(S, d)].name + (S->os == RCC_MACOS), name);
+}
+
 static int RCC_gencall(RCC_State *S, RCC_Node *n) {
     RCC_Type *ft = n->a->ty->kind == RCC_PTR ? n->a->ty->base : n->a->ty;
     RCC_Decl *d = n->a->op == RCC_N_VAR && n->a->u.d->kind == RCC_D_FUNC ? n->a->u.d : NULL;
@@ -403,12 +408,15 @@ static int RCC_gencall(RCC_State *S, RCC_Node *n) {
             g[i].v = RCC_slotaddr(S, s);
         }
     }
-    if (d && S->opt && cnt == 1 && !(d->defined & 1) && !d->is_static && RCC_isfp(RCC_I(g->v)->ty) && ft->base->kind == g->ty->kind && ft->base->kind != RCC_LDOUBLE) {
+    if (d && S->opt && cnt == 3 && ft->base->kind == RCC_PTR && RCC_I(g[2].v)->op == RCC_ICONST && (uint64_t)RCC_I(g[2].v)->imm <= 64 && RCC_isclib(S, d, "memcpy")) {
+        v = g[0].v; /* a few loads and stores instead of a call */
+        RCC_copy(S, RCC_adr(v, 0), RCC_adr(g[1].v, 0), RCC_I(g[2].v)->imm, 0);
+        return v;
+    }
+    if (d && S->opt && cnt == 1 && RCC_isfp(RCC_I(g->v)->ty) && ft->base->kind == g->ty->kind && ft->base->kind != RCC_LDOUBLE) {
         /* one instruction instead of a call; like glibc's headers under
            __NO_MATH_ERRNO__, this does not set errno */
-        const char *s = d->name->name;
-        int f32 = ft->base->kind == RCC_FLOAT;
-        if (!strcmp(s, f32 ? "sqrtf" : "sqrt")) return RCC_op(S, RCC_FSQRT, RCC_I(g->v)->ty, g->v, 0, 0);
+        if (RCC_isclib(S, d, ft->base->kind == RCC_FLOAT ? "sqrtf" : "sqrt")) return RCC_op(S, RCC_FSQRT, RCC_I(g->v)->ty, g->v, 0, 0);
     }
     if (d && d->fn && RCC_try_inline(S, d, g, cnt, ft->base, &v)) return v;
     if (d) callee = RCC_declref(S, d).v;

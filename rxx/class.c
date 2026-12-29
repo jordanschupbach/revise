@@ -115,6 +115,13 @@ static RCC_Type *RCC_xclassspec(RCC_State *S, RCC_Decl *a) {
             while (up->kind == RCC_S_CLASS) up = up->up;
             if (up->kind == RCC_S_TPARM && !local) while (up->kind != RCC_S_NS) up = up->up;
         }
+        n = id.y && !local && up->fsc ? RCC_xentry(S, up->fsc, id.y, 0) : NULL;
+        if (n && n->tag) { /* only a friend declaration has named it so far */
+            d = n->tag;
+            c = RCC_xclsof(d->ty);
+            if (!a || !a->isfriend) { n->tag = NULL; RCC_xaddname(S, up, d, id.y); }
+            goto known;
+        }
         S->x->c.sc = up;
         if (local) S->x->c.sc = RCC_xfnscope(S);
         c = RCC_xnewclass(S, kind, id.y, S->x->c.sc);
@@ -133,8 +140,15 @@ static RCC_Type *RCC_xclassspec(RCC_State *S, RCC_Decl *a) {
                 if (v && v->scope == S->level && !RCC_xistag(v) && RCC_xvisible(S, v)) RCC_bind(S, id.y, v, 0); /* a variable hides it */
             }
         }
-        else if (id.y) { d->sc = up; RCC_xaddname(S, up, d, id.y); }
+        else if (id.y) {
+            d->sc = up;
+            if (a && a->isfriend && !def) { /* no lookup finds it before a real declaration */
+                if (!up->fsc) up->fsc = RCC_xnewscope(S, RCC_S_NS, NULL, NULL);
+                RCC_xaddname(S, up->fsc, d, id.y);
+            } else RCC_xaddname(S, up, d, id.y);
+        }
     }
+known:
     d = c->d;
     if (packed) c->packed = 1;
     if (b.tags) d->tags = b.tags;
@@ -1177,11 +1191,11 @@ static int RCC_xinternal(RCC_State *S, RCC_Decl *d) {
 
 /* May other files contain the same definition? */
 /* "extern template": does another file or the library have it? Functions that
-   are always inline are in no library. */
+   are always inline are in no library, nor are those with "= default" in the class. */
 static int RCC_xelsewhere(RCC_State *S, const RCC_Decl *d) {
     if (d->extinst) return d->extinst == 1;
     if (d->foreign && !RCC_xisweak(S, (RCC_Decl *)d)) return 1;
-    return d->sc && d->sc->kind == RCC_S_CLASS && d->sc->cls->d->extinst == 1 && !(d->kind == RCC_D_VAR && d->cexpr) && !d->implicit && !d->from && !(d->forced & 1);
+    return d->sc && d->sc->kind == RCC_S_CLASS && d->sc->cls->d->extinst == 1 && !(d->kind == RCC_D_VAR && d->cexpr) && !d->implicit && !(d->dflt && d->inclass) && !d->from && !(d->forced & 1);
 }
 
 static int RCC_xisweak(RCC_State *S, RCC_Decl *d) {
