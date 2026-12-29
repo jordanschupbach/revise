@@ -1,0 +1,9 @@
+2 3 4 5 
+T5 m5 ~-5 T7 [the] [quick] [brown12] ~7 ~5 
+T6 m6 ~-6 T7 [left] ~7 ~6 
+T1 T10 <0> ~10 T11 <1> ~11 T12 ~12 ~1 boom 
+180000
+T3 ~3 T3 ~3 start10! startunlucky!
+63 80
+80 12
+100 101 102 

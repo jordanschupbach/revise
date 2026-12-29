@@ -67,9 +67,11 @@ static RCC_Clean *RCC_xpush(RCC_State *S, int kind) {
 /* Remembers to destroy the object of type t at address a. */
 static RCC_Clean *RCC_xpushdtor(RCC_State *S, RCC_Adr a, RCC_Type *t, int ehonly) {
     RCC_Clean *c;
+    RCC_Decl *d;
     if (ehonly && !S->x->fn.ehon) return NULL;
     if (!RCC_xhasdtor(S, t)) return NULL;
-    RCC_xdtorof(S, t);
+    d = RCC_xdtorof(S, t);
+    if (!ehonly) RCC_xusedtor(S, d, S->tok.loc);
     if (RCC_I(a.v)->op == RCC_SLOT) {
         c = RCC_xpush(S, RCC_CL_DTOR);
         c->slot = RCC_I(a.v)->a;
@@ -722,6 +724,7 @@ static int RCC_xgen(RCC_State *S, RCC_Node *n) {
         RCC_xgenlet(S, n);
         return S->cur ? RCC_gen(S, n->b) : 0;
     case RCC_N_XFULL: return RCC_xfullexpr(S, n->a);
+    case RCC_N_XAWAIT: RCC_xgenawait(S, n); return 0;
     case RCC_N_XDTOR:
         { RCC_Clean *m = S->x->fn.cl;
         if (n->c && S->x->fn.ehon) { RCC_Clean *k = RCC_xpush(S, RCC_CL_FREE); k->node = n->c; k->ehonly = 1; }
@@ -764,7 +767,6 @@ static int RCC_xgen(RCC_State *S, RCC_Node *n) {
         RCC_I(v)->fl |= RCC_CEVAL;
         return v;
     }
-    case RCC_N_XATOMIC: return RCC_xgenatomic(S, n);
     case RCC_N_XTHROW: return RCC_xgenthrow(S, n);
     case RCC_N_XOVL: RCC_error(S, n->loc, "an overloaded function cannot be used like this");
     }

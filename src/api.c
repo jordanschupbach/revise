@@ -6,6 +6,8 @@ RCC_State *RCC_new(void) {
     S->arch = RCC_HOST_ARCH;
     S->os = RCC_HOST_OS;
     S->unit = 1;
+    S->cstd = 2017;
+    S->cgnu = 1;
     S->defaultlibs = S->gotdata = 1; /* the result may be run from memory */
     return S;
 }
@@ -82,6 +84,7 @@ static void RCC_setup(RCC_State *S) {
     for (i = 0; i < (int)sizeof kinds; i++) { S->types[i].kind = kinds[i]; S->types[i].uq = &S->types[i]; }
     S->t_size = &S->types[S->longsize == 8 ? RCC_ULONG : RCC_ULLONG];
     S->t_ptrdiff = &S->types[S->longsize == 8 ? RCC_LONG : RCC_LLONG];
+    S->t_nullptr = NULL;
     S->t_wchar = &S->types[S->os == RCC_WINDOWS ? RCC_USHORT : S->unsigned_char ? RCC_UINT : RCC_INT];
     S->t_voidp = RCC_ptrto(S, &S->types[RCC_VOID]);
     S->t_charp = RCC_ptrto(S, &S->types[RCC_CHAR]);
@@ -159,11 +162,26 @@ static int RCC_linkopts(RCC_State *S, const char *o) {
     return 0;
 }
 
+/* The version of the language, the text after -std=. */
+static int RCC_setstd(RCC_State *S, const char *v) {
+    static const struct { char name[7]; short year; } vs[] = {{"89", 1989}, {"90", 1989}, {"1990", 1989}, {"95", 1995}, {"199409", 1995},
+        {"99", 1999}, {"9x", 1999}, {"1999", 1999}, {"11", 2011}, {"1x", 2011}, {"2011", 2011}, {"17", 2017}, {"18", 2017}, {"2017", 2017}, {"2018", 2017},
+        {"23", 2023}, {"2x", 2023}, {"2024", 2023}};
+    int gnu = !strncmp(v, "gnu", 3), i;
+    size_t n = gnu ? 3 : !strncmp(v, "iso9899:", 8) ? 8 : 1;
+    if (n == 1 && *v != 'c') return -1;
+    if (v[n] == '+') return RCC_EXT_STD(S, v + n, gnu);
+    for (i = 0; i < (int)(sizeof vs / sizeof *vs); i++)
+        if (!strcmp(v + n, vs[i].name)) { S->cstd = vs[i].year; S->cgnu = gnu; return 0; }
+    return -1;
+}
+
 int RCC_option(RCC_State *S, const char *o) {
     jmp_buf jb, *old = S->err;
-    int r = 0;
+    int r;
     S->err = &jb;
     if (setjmp(jb)) { S->err = old; return -1; }
+    r = 0;
     if (o[0] != '-') r = -1;
     else if (o[1] == 'O') S->opt = !o[2] ? 1 : o[2] >= '0' && o[2] <= '9' ? o[2] - '0' : 2;
     else if (o[1] == 'I') RCC_addpath(S, &S->ipath, &S->nipath, &S->cipath, o + 2, strlen(o + 2));
@@ -191,6 +209,8 @@ int RCC_option(RCC_State *S, const char *o) {
     else if (!strcmp(o, "-rdynamic")) S->rdynamic = 1;
     else if (!strcmp(o, "-nostdlib")) S->nostdlib = 1;
     else if (!strncmp(o, "-stdlib=", 8)) S->cxxlib = o + 8;
+    else if (!strncmp(o, "-std=", 5)) r = RCC_setstd(S, o + 5);
+    else if (!strcmp(o, "-ansi")) { r = RCC_setstd(S, "c89"); (void)RCC_setstd(S, "c++98"); }
     else if (!strcmp(o, "-g")) S->dbg = 1;
     else if (!strcmp(o, "-s")) S->dbg = 0;
     else if (!strncmp(o, "-Wl,", 4)) r = RCC_linkopts(S, o + 4);
@@ -199,8 +219,8 @@ int RCC_option(RCC_State *S, const char *o) {
         S->arch = strstr(t, "aarch64") || strstr(t, "arm64") ? RCC_ARM64 : RCC_X64;
         S->os = strstr(t, "windows") || strstr(t, "mingw") ? RCC_WINDOWS : strstr(t, "darwin") || strstr(t, "macos") ? RCC_MACOS : RCC_LINUX;
     } else if (o[1] == 'l') r = RCC_try(S, RCC_dolib, o + 2, NULL);
-    else if (!strncmp(o, "-W", 2) || !strncmp(o, "-f", 2) || !strncmp(o, "-m", 2) || !strncmp(o, "-std=", 5) || !strncmp(o, "-g", 2) || !strcmp(o, "-pthread") ||
-             !strcmp(o, "-pipe") || !strcmp(o, "-pedantic") || !strcmp(o, "-ansi")) {} /* accepted for compatibility */
+    else if (!strncmp(o, "-W", 2) || !strncmp(o, "-f", 2) || !strncmp(o, "-m", 2) || !strncmp(o, "-g", 2) || !strcmp(o, "-pthread") ||
+             !strcmp(o, "-pipe") || !strcmp(o, "-pedantic")) {} /* accepted for compatibility */
     else r = -1;
     S->err = old;
     return r;
@@ -209,6 +229,7 @@ int RCC_option(RCC_State *S, const char *o) {
 static void RCC_dosource(RCC_State *S, const char *path, const char *src) {
     size_t n;
     char *buf;
+    S->stack = (uintptr_t)&n;
     if (src) {
         n = strlen(src);
         buf = RCC_xrealloc(S, NULL, n + 1);
@@ -218,6 +239,8 @@ static void RCC_dosource(RCC_State *S, const char *path, const char *src) {
         if (!buf) RCC_error(S, 0, "cannot read '%s'", path);
     }
     S->unit++;
+    S->std = *path == '<' ? 2017 : S->cstd; /* <...> is code of the compiler's own */
+    S->gnu = *path == '<' || S->cgnu;
     RCC_EXT_SOURCE(S, path)
     RCC_pp_start(S, path, buf, n);
     if (S->pponly) RCC_pp_print(S, stdout);
@@ -284,6 +307,8 @@ static const char RCC_usage[] =
     "  -run           compile, then run from memory\n"
     "  -x LANGUAGE    of the files after it, whatever their names\n"
     "  -O0 -O1 -O2    optimization level\n"
+    "  -std=c89 c95 c99 c11 c17 c23, or gnu89 ... gnu23    version of C (gnu17)\n"
+    RCC_EXT_USAGE
     "  -IDIR -DX=Y -UX -include FILE   preprocessor options\n"
     "  -LDIR -lNAME -shared -static -pie -rdynamic -nostdlib -Wl,...   linker options\n"
     "  -g             keep the symbol table in programs\n"

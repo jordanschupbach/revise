@@ -42,7 +42,7 @@ static const struct { const char *name, *code; } RCC_mgops[] = {
     {"operator>>", "rs"}, {"operator<<=", "lS"}, {"operator>>=", "rS"}, {"operator==", "eq"}, {"operator!=", "ne"}, {"operator<", "lt"},
     {"operator>", "gt"}, {"operator<=", "le"}, {"operator>=", "ge"}, {"operator!", "nt"}, {"operator&&", "aa"}, {"operator||", "oo"},
     {"operator++", "pp"}, {"operator--", "mm"}, {"operator,", "cm"}, {"operator->*", "pm"}, {"operator->", "pt"}, {"operator()", "cl"},
-    {"operator[]", "ix"}};
+    {"operator[]", "ix"}, {"operator<=>", "ss"}, {"operator co_await", "aw"}};
 
 /* Tags. A function gets those of its return type and a variable those of its
    type, unless they show in another part of the name. */
@@ -107,7 +107,32 @@ static void RCC_mgtags(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
     for (i = 0; i < own.n; i++) { RCC_mgs(S, m, "B"); RCC_mgname(S, m, own.y[i]); }
 }
 
+/* W1m for what belongs to the module m */
+static void RCC_mgmodule(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
+    const RCC_Decl *p = d->from ? d->from->d : d;
+    const RCC_Scp *s = p->sc;
+    char b[256];
+    size_t n = 0, k;
+    if (!p->mod || !s || s->kind != RCC_S_NS || p->linkc) return;
+    snprintf(b, sizeof b, "%.250s", S->x->mods->m[p->mod].fam->name);
+    for (k = strlen(b); k; ) { /* the longest part that was used before */
+        int i;
+        const void *key = RCC_intern(S, RCC_fmt(S, "module %.*s", (int)k, b));
+        for (i = 0; i < m->nsub && m->sub[i] != key; i++) {}
+        if (i < m->nsub) { RCC_mgsub(S, m, key); n = k; break; }
+        while (k && b[--k] != '.') {}
+    }
+    while (b[n]) {
+        if (b[n] == '.') n++;
+        k = strcspn(b + n, ".");
+        RCC_mgs(S, m, RCC_fmt(S, "W%d%.*s", (int)k, (int)k, b + n));
+        n += k;
+        RCC_mgadd(m, RCC_intern(S, RCC_fmt(S, "module %.*s", (int)n, b)));
+    }
+}
+
 static void RCC_mgunqual(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
+    if (S->x->mods) RCC_mgmodule(S, m, d);
     RCC_mgbare(S, m, d);
     if (S->x->hastags && !(d->sp >= RCC_SP_CTOR && d->sp <= RCC_SP_CONV)) RCC_mgtags(S, m, d);
 }
@@ -347,6 +372,56 @@ static void RCC_mgtype(RCC_State *S, RCC_Mg *m, const RCC_Type *t) {
     RCC_mgadd(m, t);
 }
 
+static void RCC_mgint(RCC_State *S, RCC_Mg *m, const RCC_Type *t, int64_t v) {
+    if (v < 0 && !RCC_isunsigned(S, t)) RCC_mgs(S, m, RCC_fmt(S, "n%llu", 0 - (unsigned long long)v));
+    else RCC_mgs(S, m, RCC_fmt(S, "%llu", (unsigned long long)v));
+}
+
+/* The value of type t that is stored at off in the constant object d. */
+static void RCC_mgvalue(RCC_State *S, RCC_Mg *m, RCC_Type *t, const RCC_Decl *d, int64_t off) {
+    const RCC_CRel *r;
+    int64_t v = 0, size = RCC_sizeof(S, t), i, end = size;
+    if (t->kind == RCC_ARRAY || RCC_xisclass(t)) {
+        RCC_mgs(S, m, "tl");
+        RCC_mgtype(S, m, t);
+        for (r = d->crel, i = 0; r; r = r->next) if (r->off >= off && r->off < off + size && r->off + 8 - off > i) i = r->off + 8 - off;
+        while (end > i && !d->cbuf[off + end - 1]) end--; /* zeros at the end are left out */
+        if (t->kind == RCC_ARRAY) for (i = 0; i < t->len && i * RCC_sizeof(S, t->base) < end; i++) RCC_mgvalue(S, m, t->base, d, off + i * RCC_sizeof(S, t->base));
+        else {
+            RCC_Field *f;
+            for (f = t->rec->fields; f && f->off < end; f = f->next) {
+                if (!f->name && !f->isbase) continue;
+                if (RCC_xclsof(t)->isunion) { RCC_mgs(S, m, "di"); RCC_mgname(S, m, f->name); }
+                if (f->bitw >= 0) {
+                    uint64_t w = 0;
+                    memcpy(&w, d->cbuf + off + f->off, (size_t)RCC_sizeof(S, f->ty));
+                    w <<= 64 - f->bitpos - f->bitw;
+                    RCC_mgs(S, m, "L");
+                    RCC_mgtype(S, m, f->ty);
+                    RCC_mgint(S, m, f->ty, RCC_isunsigned(S, f->ty) ? (int64_t)(w >> (64 - f->bitw)) : (int64_t)w >> (64 - f->bitw));
+                    RCC_mgs(S, m, "E");
+                } else RCC_mgvalue(S, m, f->ty, d, off + f->off);
+                if (RCC_xclsof(t)->isunion) break;
+            }
+        }
+        RCC_mgs(S, m, "E");
+        return;
+    }
+    for (r = d->crel; r && r->off != off; r = r->next) {}
+    if (r && r->d) {
+        RCC_mgs(S, m, "adL_Z");
+        RCC_mgencoding(S, m, r->d);
+        RCC_mgs(S, m, "E");
+        return;
+    }
+    memcpy(&v, d->cbuf + off, (size_t)(size > 8 ? 8 : size));
+    RCC_mgs(S, m, "L");
+    RCC_mgtype(S, m, t->uq);
+    if (RCC_isflo(t)) for (i = (size == 16 && S->arch == RCC_X64 ? 10 : size) - 1; i >= 0; i--) RCC_mgs(S, m, RCC_fmt(S, "%02x", (unsigned)(uint8_t)d->cbuf[off + i]));
+    else RCC_mgint(S, m, t, RCC_xisint(t) || t->isenum ? RCC_wrap(S, t, v) : v);
+    RCC_mgs(S, m, "E");
+}
+
 static void RCC_mgargs(RCC_State *S, RCC_Mg *m, const RCC_Targ *a, int n) {
     RCC_mgs(S, m, "I");
     for (; n--; a++) {
@@ -356,14 +431,14 @@ static void RCC_mgargs(RCC_State *S, RCC_Mg *m, const RCC_Targ *a, int n) {
         case RCC_A_VAL:
             RCC_mgs(S, m, "L");
             RCC_mgtype(S, m, a->ty);
-            if (a->ty->xk != RCC_XK_NULLPTR) {
-                if (a->v < 0 && !RCC_isunsigned(S, a->ty)) RCC_mgs(S, m, RCC_fmt(S, "n%llu", 0 - (unsigned long long)a->v));
-                else RCC_mgs(S, m, RCC_fmt(S, "%llu", (unsigned long long)a->v));
-            } else RCC_mgs(S, m, "0");
+            if (RCC_isflo(a->ty)) RCC_mgs(S, m, RCC_fmt(S, a->ty->kind == RCC_FLOAT ? "%08llx" : "%016llx", (unsigned long long)(a->ty->kind == RCC_FLOAT ? (uint32_t)a->v : (uint64_t)a->v)));
+            else if (a->ty->xk != RCC_XK_NULLPTR) RCC_mgint(S, m, a->ty, a->v);
+            else RCC_mgs(S, m, "0");
             RCC_mgs(S, m, "E");
             break;
         case RCC_A_ADDR:
-            if (a->d) {
+            if (RCC_xobjarg(a->ty)) { int cls = RCC_xisclass(a->ty); RCC_mgs(S, m, cls ? "X" : ""); RCC_mgvalue(S, m, a->ty, a->d, 0); RCC_mgs(S, m, cls ? "E" : ""); }
+            else if (a->d) {
                 RCC_mgs(S, m, a->ty->ref ? "L" : "XadL");
                 RCC_mgs(S, m, a->d->linkc && !(a->d->sc && a->d->sc->up) ? "_Z" : "_Z");
                 RCC_mgencoding(S, m, a->d);
@@ -371,7 +446,7 @@ static void RCC_mgargs(RCC_State *S, RCC_Mg *m, const RCC_Targ *a, int n) {
             } else { RCC_mgs(S, m, "L"); RCC_mgtype(S, m, a->ty); RCC_mgs(S, m, "0E"); }
             break;
         case RCC_A_TMPL:
-            if (!a->d) { RCC_mgseq(S, m, "T", (int)a->v); break; }
+            if (!a->d) { RCC_mgseq(S, m, "T", a->v < 0 ? 0 : (int)a->v); break; }
             if (RCC_mgnested(S, a->d)) { RCC_mgs(S, m, "N"); RCC_mgtmplname(S, m, a->d, a->d, 1); RCC_mgs(S, m, "E"); }
             else RCC_mgtmplname(S, m, a->d, a->d, 1);
             break;
@@ -412,7 +487,7 @@ static void RCC_mgencoding(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
         if (lc && lc->sc && lc->sc->kind == RCC_S_TPARM && lc->sc->infn) { /* a member of a local class */
             RCC_mglocal(S, m, lc);
         }
-        RCC_mgs(S, m, "N");
+        RCC_mgs(S, m, d->xobj ? "NH" : "N");
         if (fq & RCC_VOLATILE) RCC_mgs(S, m, "V");
         if (fq & RCC_CONST) RCC_mgs(S, m, "K");
         if (fq & 4) RCC_mgs(S, m, "R");
@@ -447,13 +522,23 @@ static const char *RCC_xmangle(RCC_State *S, RCC_Decl *d) {
     if (d->kind != RCC_D_FUNC && d->kind != RCC_D_VAR) return d->name->name;
     if (d->kind == RCC_D_FUNC && ((d->linkc && !d->meth) || (d->name && !strcmp(d->name->name, "main") && s && !s->up && !d->from))) return d->name->name;
     memset(&m, 0, sizeof m);
-    if (d->kind == RCC_D_VAR && !d->from && ((s && !s->up && !(d->sc->infn && d->sc->kind == RCC_S_TPARM)) || (d->linkc && s && s->kind == RCC_S_NS))) {
+    if (d->kind == RCC_D_VAR && !d->from && !(d->mod && !d->linkc) && ((s && !s->up && !(d->sc->infn && d->sc->kind == RCC_S_TPARM)) || (d->linkc && s && s->kind == RCC_S_NS))) {
         if (S->x->hastags && !d->linkc) RCC_mgtags(S, &m, d);
         if (!m.b.n) return d->name->name;
         m.b.n = 0;
     }
     RCC_mgs(S, &m, "_Z");
     RCC_mgencoding(S, &m, d);
+    return RCC_mgdone(S, &m);
+}
+
+/* The name of the object that the template argument g stands for. */
+static const char *RCC_xmangleobj(RCC_State *S, const RCC_Targ *g) {
+    RCC_Mg m;
+    memset(&m, 0, sizeof m);
+    RCC_mgs(S, &m, "_ZTAX");
+    RCC_mgvalue(S, &m, g->ty, g->d, 0);
+    RCC_mgs(S, &m, "E");
     return RCC_mgdone(S, &m);
 }
 

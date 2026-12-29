@@ -57,6 +57,40 @@ t "failed compile leaves no output" code 1 "$rcc" -c nothing.c -o no.o
 t "no output file" test ! -f no.o
 t "--version" code 0 "$rcc" --version
 t "--help" code 0 "$rcc" --help
+# versions of the language
+v() { echo "$1" > v.c; shift; code "$@" -c v.c -o v.o; }
+t "unknown version" code 1 "$rcc" -std=c12 -c a.c
+t "names the unknown version" has out "c12"
+t "C99 has '//'" v 'int x; // y' 0 "$rcc" -std=c99
+t "C89 has no '//'" v 'int x; // y' 1 "$rcc" -std=c89
+t "says which version is needed" has out "-std=c99 or later"
+t "GNU C89 has '//'" v 'int x; // y' 0 "$rcc" -std=gnu89
+t "-ansi" v 'int x; // y' 1 "$rcc" -ansi
+t "C17 is the default" v 'int a[__STDC_VERSION__ == 201710 ? 1 : -1];' 0 "$rcc"
+t "__STDC_VERSION__" v 'int a[__STDC_VERSION__ == 202311 ? 1 : -1];' 0 "$rcc" -std=c23
+t "-std for C++ does not change C" v 'int a[__STDC_VERSION__ == 201710 ? 1 : -1];' 0 "$rcc" -std=c++98
+for v in c89 c99 c11 c17 c23 gnu89 gnu99 gnu11 gnu17 gnu23; do
+    t "system headers with -std=$v" v '#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <errno.h>
+#include <stdint.h>' 0 "$rcc" -Werror -std=$v
+done
+
+# what nests too deeply is an error, not a crash
+deep() { awk -v a="$2" -v b="$3" -v c="$4" -v d="$5" -v e="$6" 'BEGIN { s = a; for (i = 0; i < 60000; i++) s = s b; s = s c; if (d != "") for (i = 0; i < 60000; i++) s = s d; print s e }' > deep.c
+    t "deeply nested $1" code 1 "$rcc" -w -c deep.c -o deep.o; }
+deep parentheses 'int x = ' '(' 1 ')' ';'
+deep operators 'int f(int x) { return ' '- ' 'x; }'
+deep sums 'int f(int x) { return x' '+x' '; }'
+deep blocks 'void f(void) {' '{' '' '}' '}'
+deep braces 'int x[] = ' '{' 1 '}' ';'
+deep structs '' 'struct {' 'int x;' '} a;' ''
+deep declarators 'int ' '(*' x ')' ';'
+deep conditions 'int f(int x) { return ' 'x ? 1 : ' '0; }'
+
 # the directories of a static C library and of libgcc
 if [ -n "${RCC_STATIC_LIBC:-}" ]; then
     echo '#include <stdio.h>

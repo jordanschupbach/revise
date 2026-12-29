@@ -312,11 +312,12 @@ static uint64_t RCC_x64clobbers(RCC_State *S, RCC_Ins *i) {
     switch (i->op) {
     case RCC_CALL: return ~S->A->callee;
     case RCC_DIVS: case RCC_DIVU: case RCC_REMS: case RCC_REMU: return 1 << RCC_RDX;
+    case RCC_ATOM: return i->imm == RCC_AT_CAS ? 1 << RCC_RDX : 0;
     default: return 0;
     }
 }
 
-static void RCC_x64epilogue(RCC_State *S) {
+static void RCC_x64epilogue(RCC_State *S, int tail) {
     int r;
     RCC_Mem m;
     for (r = 0; r < 64; r++)
@@ -326,7 +327,8 @@ static void RCC_x64epilogue(RCC_State *S) {
             else RCC_xrm(S, 0x0f28, 0, r, &m, 0, 0);
         }
     if (!S->noframe) RCC_BYTE(0xc9); /* leave */
-    RCC_BYTE(0xc3);
+    if (tail) { RCC_BYTE(0xff); RCC_BYTE(0xe0); } /* jmp rax */
+    else RCC_BYTE(0xc3);
 }
 
 /* Allocates the rest of the frame of an optimized function, and sees whether
@@ -334,7 +336,10 @@ static void RCC_x64epilogue(RCC_State *S) {
 static void RCC_x64frame(RCC_State *S) {
     RCC_Func *f = S->f;
     int b, v, r, bp = f->hascall || f->hasalloca || f->variadic;
-    for (r = 0; r < 64; r++) if (S->usedcallee >> r & 1) S->calleeoff[r] = RCC_framealloc(S, r < 32 ? 8 : 16, r < 32 ? 8 : 16);
+    if (S->os == RCC_WINDOWS && f->hasalloca) { /* that room is there already */
+        int at = 0;
+        for (r = 63; r >= 0; r--) if (S->usedcallee >> r & 1) S->calleeoff[r] = -(at += r < 32 ? 8 : 16);
+    } else for (r = 0; r < 64; r++) if (S->usedcallee >> r & 1) S->calleeoff[r] = RCC_framealloc(S, r < 32 ? 8 : 16, r < 32 ? 8 : 16);
     if (f->variadic && S->os == RCC_LINUX) S->regsave = RCC_framealloc(S, 176, 16);
     for (v = 1; v < f->nslot; v++) bp |= f->slot[v].used && f->slot[v].fixed;
     for (b = f->entry; b; b = f->blk[b].next)
@@ -632,6 +637,13 @@ static void RCC_x64block(RCC_State *S, RCC_Ins *i) {
         RCC_xrm(S, 0x0f11, 0, RCC_X0, &d, 0, 0);
         if (o + 16 >= size) break;
     }
+}
+
+/* Puts the value v in register r. */
+static int RCC_x64to(RCC_State *S, int v, int r) {
+    int s = RCC_src(S, v, r);
+    if (s != r) RCC_x64mov(S, RCC_I(v)->ty, r, s);
+    return r;
 }
 
 static void RCC_x64ins(RCC_State *S, int v, int next) {
@@ -955,18 +967,28 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         return;
     case RCC_SETSP: RCC_xrr(S, 0x89, 1, RCC_src(S, i->a, RCC_RAX), RCC_RSP, 0); return;
     case RCC_TRAP: if (i->imm) RCC_BYTE(0xcc); else { RCC_BYTE(0x0f); RCC_BYTE(0x0b); } return;
+    case RCC_ATOM:
+        p = i->mt <= RCC_U8;
+        m = RCC_xmem(RCC_x64to(S, i->a, RCC_RCX), 0);
+        if (i->imm == RCC_AT_CAS) { RCC_x64to(S, i->c, RCC_RAX); r = RCC_src(S, i->b, RCC_RDX); }
+        else r = RCC_x64to(S, i->b, RCC_RAX);
+        if (i->imm != RCC_AT_XCHG) RCC_BYTE(0xf0);
+        if (i->mt == RCC_I16 || i->mt == RCC_U16) RCC_BYTE(0x66);
+        RCC_xrm(S, (i->imm == RCC_AT_CAS ? 0x0fb0 : i->imm == RCC_AT_ADD ? 0x0fc0 : 0x86) + !p, i->mt == RCC_I64, r, &m, 0, p);
+        if (S->loc[v] != RCC_NOLOC) RCC_done(S, v, RCC_RAX);
+        return;
     case RCC_FENCE: if (!i->imm) { RCC_BYTE(0x0f); RCC_BYTE(0xae); RCC_BYTE(0xf0); } return;
     case RCC_RET: {
         RCC_Mv mv[4];
         int n = 0;
         if (i->fl & RCC_NORET) return;
-        for (t = 0; t < i->c; t++) {
+        for (t = i->c - 1; t >= 0; t--) { /* backwards: the last one loaded is st(0) */
             RCC_Arg *g = &f->arg[i->b + t];
             if (g->reg == -2) RCC_fld(S, g->v);
             else RCC_addmv(S, mv, &n, g->reg, g->v);
         }
         RCC_pmove(S, mv, n);
-        RCC_x64epilogue(S);
+        RCC_x64epilogue(S, i->fl & RCC_TAIL);
         return;
     }
     case RCC_IGOTO: RCC_xrr(S, 0xff, 0, 4, RCC_src(S, i->a, RCC_RAX), 0); return;

@@ -20,7 +20,7 @@ static const struct { const char *name; int k; } RCC_cxxops[] = {
 
 /* Switches between the keywords of C++ and those of C. */
 static void RCC_xkeywords(RCC_State *S, int on) {
-    static const char *const conly[] = {"_Bool", "restrict", "typeof", "_Generic", "_Thread_local", "_Noreturn", "__label__"};
+    static const char *const conly[] = {"_Bool", "restrict", "typeof", "_Generic", "_Thread_local", "_Noreturn", "__label__", "typeof_unqual"};
     const char *k;
     size_t i;
     int c;
@@ -35,36 +35,61 @@ static void RCC_xkeywords(RCC_State *S, int on) {
     if (!on) for (k = RCC_kwnames, c = RCC_T_KW; *k; k += strlen(k) + 1, c++) RCC_intern(S, k)->kw = (uint16_t)c;
 }
 
-/* Tokens that C does not have: raw strings, which become ordinary ones, and
-   numbers with digit separators, which lose them. s is the start, *p the end
+/* Takes away the keywords that the version in use does not have. This happens
+   after the code that comes before every file, which needs them. */
+static void RCC_xstdkeywords(RCC_State *S) {
+    static const struct { const char *name; short year; } later[] = {{"decltype", 2011}, {"constexpr", 2011}, {"nullptr", 2011}, {"static_assert", 2011}, {"alignof", 2011},
+        {"alignas", 2011}, {"thread_local", 2011}, {"char16_t", 2011}, {"char32_t", 2011}, {"noexcept", 2011}, {"concept", 2020}, {"requires", 2020}, {"consteval", 2020},
+        {"constinit", 2020}, {"co_await", 2020}, {"co_return", 2020}, {"co_yield", 2020}, {"char8_t", 2020}};
+    size_t i;
+    for (i = 0; i < sizeof later / sizeof *later; i++)
+        if (S->std < later[i].year) { RCC_Sym *y = RCC_intern(S, later[i].name); y->kw = 0; y->later = (uint16_t)later[i].year; }
+}
+
+/* Refuses what the versions after last do not have any more. ext: the GNU modes keep it. */
+static void RCC_xuntil(RCC_State *S, uint32_t loc, int last, int ext, const char *what) {
+    if (S->std > last && !(ext && S->gnu) && !RCC_insys(S, loc)) RCC_error(S, loc, "%s needs -std=c++%02d or earlier", what, last % 100);
+}
+
+/* The body of a constexpr function, at the current token, may hold more in each version. */
+static void RCC_xcheckbody(RCC_State *S, const RCC_Decl *d) {
+    const RCC_Tok *p = RCC_POS(S), *e = p + p->len;
+    if (S->std >= 2023 || p->k != '{') return;
+    if (d->name != S->x->y_ctor) for (p++; p < e && S->std < 2014; p++) {
+        if (p->k != RCC_K_return && p->k != RCC_K_using && p->k != RCC_K_typedef && p->k != RCC_K__Static_assert && p->k != ';') RCC_XSINCE(p->loc, 2014, "more than a 'return' in a constexpr function");
+        for (; p < e && p->k != ';'; p++) if (p->k == '(' || p->k == '{' || p->k == '[') p += p->len;
+    }
+    for (p = RCC_POS(S); p < e; p++) {
+        if (p->k == '[' && p->len) p += p->len;
+        if (p->k == RCC_K_try) RCC_XSINCE(p->loc, 2020, "'try' in a constexpr function");
+        if (p->k == RCC_K_static || p->k == RCC_K__Thread_local || p->k == RCC_K_goto) RCC_XSINCE(p->loc, 2023, "a static variable or 'goto' in a constexpr function");
+    }
+}
+
+/* Raw strings, which become ordinary ones. s is the start, *p the end
    so far. Returns the length of the new spelling, or 0. */
 static int RCC_xlex(RCC_State *S, RCC_Tok *t, const char *s, const char **p) {
     RCC_Buf b = {0};
     const char *q = *p, *d, *e;
     size_t n;
     if (!RCC_CXX(S)) return 0;
-    if (*s >= '0' && *s <= '9') {
-        for (; s < q; s++) if (*s != '\'') RCC_put(S, &b, s, 1);
-        t->k = RCC_T_NUM;
-    } else {
-        if (q[-1] != 'R' || (q - s == 2 && !strchr("LuU", *s)) || (q - s == 3 && memcmp(s, "u8", 2))) return 0;
-        d = q + 1;
-        e = strchr(d, '(');
-        if (!e || e - d > 16) return 0;
-        n = (size_t)(e - d);
-        RCC_put(S, &b, s, (size_t)(q - s) - 1);
-        RCC_put(S, &b, "\"", 1);
-        for (q = e + 1; *q; q++) {
-            char c = *q;
-            if (c == ')' && !strncmp(q + 1, d, n) && q[n + 1] == '"') break;
-            if (c == '\n') RCC_put(S, &b, "\\n", 2);
-            else { if (c == '\\' || c == '"') RCC_put(S, &b, "\\", 1); RCC_put(S, &b, &c, 1); }
-        }
-        if (*q) q += n + 2;
-        RCC_put(S, &b, "\"", 1);
-        t->k = RCC_T_STR;
-        *p = q;
+    if (q[-1] != 'R' || (q - s == 2 && !strchr("LuU", *s)) || (q - s == 3 && memcmp(s, "u8", 2))) return 0;
+    d = q + 1;
+    e = strchr(d, '(');
+    if (!e || e - d > 16 || S->std < 2011) return 0;
+    n = (size_t)(e - d);
+    RCC_put(S, &b, s, (size_t)(q - s) - 1);
+    RCC_put(S, &b, "\"", 1);
+    for (q = e + 1; *q; q++) {
+        char c = *q;
+        if (c == ')' && !strncmp(q + 1, d, n) && q[n + 1] == '"') break;
+        if (c == '\n') RCC_put(S, &b, "\\n", 2);
+        else { if (c == '\\' || c == '"') RCC_put(S, &b, "\\", 1); RCC_put(S, &b, &c, 1); }
     }
+    if (*q) q += n + 2;
+    RCC_put(S, &b, "\"", 1);
+    t->k = RCC_T_STR;
+    *p = q;
     t->u.s = RCC_strn(S, b.p, b.n);
     n = b.n;
     free(b.p);
@@ -83,7 +108,7 @@ static void RCC_xtokens(RCC_State *S) {
             S->x->toks = v;
         }
         t = &v[n];
-        RCC_pp(S, t);
+        RCC_xnexttok(S, t, n);
         t->fl = (uint16_t)((t->fl & 15) | S->pack << 8);
         if (t->k == '(' || t->k == '{' || t->k == '[') {
             if (no == co) open = RCC_grow(S, open, &co, sizeof *open);
@@ -205,6 +230,11 @@ static void RCC_xbindscope(RCC_State *S, RCC_Scp *s) {
     }
 }
 
+/* Goes one level deeper into templates, which must end somewhere. */
+static void RCC_xnest(RCC_State *S, uint32_t loc) {
+    if (++S->x->instdepth > 900 || RCC_deep(S)) RCC_error(S, loc, "templates are nested too deeply");
+}
+
 /* Continues parsing at p, in scope sc, until RCC_xrestorecx. */
 static void RCC_xenter(RCC_State *S, RCC_Cx *save, RCC_Scp *sc, RCC_Tok *p) {
     RCC_Cx *c = &S->x->c;
@@ -212,12 +242,13 @@ static void RCC_xenter(RCC_State *S, RCC_Cx *save, RCC_Scp *sc, RCC_Tok *p) {
     c->sc = sc;
     c->lc = NULL;
     c->pidx = -1;
-    c->nogt = c->uneval = c->dep = c->noinst = c->sizeof_ = c->local = 0;
+    c->nogt = c->uneval = c->imm = c->dep = c->noinst = c->sizeof_ = c->local = c->noacc = c->defer = c->trait = 0;
     c->thisn = NULL;
     c->npack = c->tpbase = 0;
     c->thisty = NULL;
     c->lam = NULL;
     c->infn = NULL;
+    c->fr = NULL;
     S->level = 1;
     RCC_xbindscope(S, sc);
     if (!c->lc) RCC_xnewlctx(S, NULL);
@@ -235,6 +266,7 @@ static void RCC_xonerror(RCC_State *S) {
 static void RCC_xsoftin(RCC_State *S, RCC_Soft *s) {
     RCC_xsavecx(S, &s->cx);
     s->fnstk = S->x->fnstk;
+    s->la = S->x->la;
     s->instdepth = S->x->instdepth;
     s->linkc = S->x->linkc;
     s->expl = S->x->expl;
@@ -243,6 +275,7 @@ static void RCC_xsoftin(RCC_State *S, RCC_Soft *s) {
     s->cerr = S->x->cerr;
     s->cdepth = S->x->cdepth;
     s->nobj = S->x->nobj;
+    s->nheap = S->x->nheap;
     s->cframe = S->x->cframe;
     s->cmem = S->x->cmem;
     s->maxsteps = S->x->maxsteps;
@@ -260,13 +293,14 @@ static void RCC_xsoftout(RCC_State *S, RCC_Soft *s, int failed) {
     S->x->cerr = s->cerr;
     S->x->cdepth = s->cdepth;
     S->x->nobj = s->nobj;
+    while (S->x->nheap > s->nheap) free(S->x->heap[--S->x->nheap].p);
     S->x->cframe = s->cframe;
     RCC_xcfreeto(S, s->cmem);
     S->x->maxsteps = s->maxsteps;
     S->x->linkc = s->linkc;
     S->x->expl = s->expl;
     S->cur = s->cur;
-    S->x->la.a = NULL;
+    S->x->la = s->la;
     RCC_xrestorecx(S, &s->cx);
 }
 #define RCC_TRY(S, s) (RCC_xsoftin(S, &(s)), !setjmp((s).jb))

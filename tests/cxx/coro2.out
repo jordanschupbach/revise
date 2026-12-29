@@ -1,0 +1,48 @@
++b100 copyb101 new moveb111 +prom0 P(0,b,str) Job +init0 -init0 +x0 -b101 | v0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) Job +init0 -init0 +x0 -b101 | v1 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 v77 -y0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 rv -z0 -x0 final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(5,b,str) Job +init0 -init0 +x0 -b101 | v5 +y0 +aw0 +res3 -res3 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(6,b,str) Job +init0 -init0 +x0 -b101 | v6 +y0 +aw0 +res4 -res4 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 -x0 unhandled int99 final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | done=0 ~Job -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 done=0 ~Job -y0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 v77 -y0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 done=0 ~Job -z0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 v77 -y0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 done=0 ~Job -z2 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 v77 -y0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 v77 -y0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(2,b,str) Job +init0 -init0 +x0 -b101 | v2 +y0 +aw0 +res0 -res0 -aw0 v77 -y0 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | done=0 ~Job -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 done=0 ~Job -aw0 -y0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 done=0 ~Job -y0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 done=0 ~Job -aw0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 done=0 ~Job -z0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 -z0 +z1 -z1 +z2 done=0 ~Job -z2 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 -z0 +z1 -z1 +z2 v20 -z2 -x0 rv final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | done=0 ~Job -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 done=0 ~Job -y0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 done=0 ~Job -aw0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 done=0 ~Job -z0 -x0 -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 rv -z0 -x0 final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 rv -z0 -x0 final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(4,b,str) Job +init0 -init0 +x0 -b101 | v4 +y0 +aw0 +res2 -res2 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 +z0 v0 rv -z0 -x0 final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) throw1 -prom0 -b111 delete -b101 -b100 caught1 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) throw1 -prom0 -b111 delete -b101 -b100 caught1 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) throw2 -prom0 -b111 delete -b101 -b100 caught2 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) throw2 -prom0 -b111 delete -b101 -b100 caught2 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) Job throw3 ~Job -prom0 -b111 delete -b101 -b100 caught3 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job throw3 ~Job -prom0 -b111 delete -b101 -b100 caught3 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) Job +init0 throw4 -init0 unhandled int4 final -b101 | done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 throw4 -init0 unhandled int4 final -b101 | done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) Job +init0 -init0 +x0 throw5 -x0 unhandled int5 final -b101 | done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 throw5 -x0 unhandled int5 final -b101 | done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) Job +init0 -init0 +x0 -b101 | v1 +aw0 +res2 +tmp4 -tmp4 -res2 -aw0 q6 -x0 unhandled ~Job -prom0 -b111 delete -b100 caught99 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 +res1 -res1 -aw0 v77 -y0 +aw0 +res0 -res0 -aw0 +aw0 v77 +res1 -res1 -aw0 q5 -x0 unhandled ~Job -prom0 -b111 delete -b100 caught99 
++b100 copyb101 new moveb111 +prom0 P(1,b,str) Job +init0 -init0 +x0 -b101 | v1 +aw0 throw7 -aw0 -x0 unhandled int7 final done=1 ~Job -prom0 -b111 delete -b100 
++b100 copyb101 new moveb111 +prom0 P(3,b,str) Job +init0 -init0 +x0 -b101 | v3 +y0 +aw0 v3 throw7 -aw0 -y0 -x0 unhandled int7 final done=1 ~Job -prom0 -b111 delete -b100 
+body 1 -1
+new(3,q) 4.5 5.5 2 q del 
+3000 1
+new +prom0 P() Job +init0 -init0 +k0 197 <1> +s0 <2> -s0 -k0 rv final ~Job -prom0 delete new +prom0 P() Job +init0 -init0 +k0 297 +s0 <2> -s0 -k0 rv final ~Job -prom0 delete new +prom0 P() Job +init0 -init0 +k0 397 <3> -k0 rv final ~Job -prom0 delete 
+new +prom0 P() Job +init0 -init0 <17> one <20> two rv final ~Job -prom0 delete 
+new +prom0 P() Job +init0 -init0 42 1 rv final 2 ~Job -prom0 delete 

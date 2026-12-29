@@ -1,7 +1,7 @@
 # revise
 
-`rcc` is a small, fast, embeddable C99 compiler, and `r++` a C++17 compiler built
-on top of it; both are written in C99. They have their own preprocessor,
+`rcc` is a small, fast, embeddable C compiler (C89 to C23), and `r++` a C++ compiler
+(C++98 to C++23) built on top of it; both are written in C99. They have their own preprocessor,
 optimizer, assembler and linker, compile themselves, and each builds from one
 command with no dependencies:
 
@@ -32,7 +32,7 @@ loader and Wine; the CI workflow is there to run on the real systems.
     rcc [options] file...                      compile and link
     rcc [options] -run file.c [arguments]      compile and run from memory
 
-`r++` is used the same way. It takes `.cpp`, `.cc`, `.cxx`, `.C` and `.c++` files as
+`r++` is used the same way. It takes `.cpp`, `.cc`, `.cxx`, `.C`, `.c++`, `.cppm` and `.ixx` files as
 C++ and `.c` files as C, also together in one command.
 
 | option | |
@@ -42,13 +42,36 @@ C++ and `.c` files as C, also together in one command.
 | `-IDIR`, `-isystem DIR`, `-DX=Y`, `-UX`, `-include FILE`, `-nostdinc` | preprocessor |
 | `-LDIR`, `-lNAME`, `-shared`, `-static`, `-pie`, `-rdynamic`, `-nostdlib`, `-Wl,...` | linker |
 | `-fPIC`, `-funsigned-char`, `-g` | code; `-g` keeps the symbol table, there is no line information |
+| `-std=` | `c89`, `c95` (`iso9899:199409`), `c99`, `c11`, `c17`, `c23`, or `gnu89` and so on; `gnu17` is the default. `-ansi` is `c89` |
+| `-std=`, `r++` only | `c++98`, `c++03`, `c++11`, `c++14`, `c++17`, `c++20`, `c++23`, or `gnu++98` and so on; `gnu++17` is the default |
 | `-x c`, `-x c++`, `-x none` | language of the files after it, whatever their names |
 | `-fno-exceptions`, `-stdlib=libc++`, `-Wno-narrowing` | `r++` only: no clean-up code for exceptions, LLVM's library instead of libstdc++, allow narrowing in braces |
 | `-MD`, `-MMD`, `-MF FILE`, `-MT NAME` | makefile fragment with the headers used |
 | `-w`, `-Wall`, `-Werror` | warnings |
 | `--target=` | `x86_64-linux`, `aarch64-linux`, `aarch64-macos`, `x86_64-windows` |
 
-Other `-f`, `-m`, `-W` and `-std=` options are accepted and ignored.
+Other `-f`, `-m` and `-W` options are accepted and ignored.
+
+**Versions of the languages.** A feature that the chosen version does not have
+is an error that names the version it needs. The `gnu` versions also allow what
+GCC allowed before it was standard, such as `//` in `gnu89`. System headers may
+use everything. One command can name a version of each language: `-std=c99`
+does not change how C++ files are compiled. `tests/std/c.txt` and
+`tests/std/c++.txt` list the features with their versions; those marked `!` are
+missing. In a function or template that is never used, only the outline is
+checked.
+
+**Modules** (C++20). Compiling a file with `export module NAME;` also writes
+`NAME.rcm` into the current directory, and `import NAME;` reads it from there or
+from the directories given with `-I`. So interfaces come first:
+
+    r++ -std=c++20 shapes.cppm main.cpp -o program
+
+`import <header>;` includes the header once. `import std;` works without preparation
+in C++23. A `.rcm` file only suits the `r++` that wrote it; the objects can be linked
+with those of g++. Macros of headers included at the top of an interface are
+visible to files that import it, and names that an interface declares `static` can clash
+with those of an implementation file.
 
 **Headers and libraries.** `rcc` uses the C library of the system. It looks in
 the usual places, and first in the directories named by `RCC_INCLUDE_PATH` and
@@ -110,11 +133,16 @@ be deleted.
 | `RCC_write_exe`, `RCC_write_object` | writes the output; `-shared` makes `RCC_write_exe` write a library |
 | `RCC_define_symbol`, `RCC_relocate`, `RCC_symbol`, `RCC_run` | code in memory |
 
+What nests too deeply is an error. The limit suits a thread with 8 MiB of stack, or
+1 MiB on Windows; define `RCC_STACK`, in bytes, to compile in a smaller one.
+
 ## What is missing in both
 
-- C99: `_Complex`, and variable-length arrays as structure members.
+- C23: decimal floating point, which the standard makes optional. `_BitInt` has at
+  most 64 bits, the least that the standard allows.
+- `<threads.h>` is there if the C library of the system has it.
 - Extensions: inline assembly (only empty statements), vector types, nested
-  functions, 128-bit integers. `rcc` defines `__GNUC__` because the system
+  functions, 128-bit integers, `_Float16`, variable-length arrays as structure members. `rcc` defines `__GNUC__` because the system
   headers need it; code that then assumes 128-bit integers must be told not to
   (SQLite: `-DSQLITE_DISABLE_INTRINSIC`).
 - Structures aligned to more than 16 bytes, passed by value on the stack, may
@@ -126,15 +154,18 @@ be deleted.
 
 ## What is missing in r++
 
-- Everything after C++17: concepts, coroutines, modules, `<=>`.
-- Access to private members is not checked in general, so some wrong programs compile.
+- C++23: characters by name (`\N{...}`), whose table would add hundreds of KiB, and the
+  optional types of `<stdfloat>`.
+- C++98: `export` in front of templates is ignored, with a warning.
+- Some wrong programs compile: errors in functions that are never used, and some
+  wrong uses of `consteval` functions and friends.
+- The constraints of templates are not part of the names in object files, so two that differ
+  only in those can clash with each other, and with objects of the newest g++.
 - Extensions: vector types, decimal types, `ifunc`, conversions from member function pointers to
   functions, local labels, user-defined literals of the GNU kinds; and
   variable-length arrays.
-- Letters outside ASCII written as `\u` in names.
-- Rare corners of the language: some covariant returns through virtual bases,
-  ambiguity between nested `initializer_list` constructors, and lifetimes of
-  temporaries in array members of aggregates.
+- Rare corners of the language: `make test-rxx` compares with g++; of GCC's own
+  run-time tests for C++20 and C++23, 284 of 294 pass.
 - `thread_local` variables cannot be shared with objects of MinGW's g++, or be
   used in code that runs from memory.
 - `r++` presents itself as GCC 9. With `-stdlib=libc++`, code that knows only

@@ -13,9 +13,12 @@ static RCC_Scp *RCC_xnewscope(RCC_State *S, int kind, RCC_Scp *up, RCC_Sym *name
 static RCC_Name *RCC_xentry(RCC_State *S, const RCC_Scp *sc, RCC_Sym *y, int create) {
     struct RCC_XState *x = S->x;
     uint32_t h = y->hash ^ (uint32_t)((uintptr_t)sc >> 5) * 0x9e3779b1u;
-    RCC_Name *n;
+    RCC_Name *n, *any = NULL;
+    int mod = x->mods && sc->kind == RCC_S_NS && sc->d ? RCC_xmodfam(x->mods, RCC_xmodhere(S)) : 0;
     if (x->mnames)
-        for (n = x->names[h & (uint32_t)(x->mnames - 1)]; n; n = n->next) if (n->y == y && n->sc == sc) return n;
+        for (n = x->names[h & (uint32_t)(x->mnames - 1)]; n; n = n->next)
+            if (n->y == y && n->sc == sc) { if (n->mod == mod || (n->d && n->d->kind == RCC_D_NS)) return n; if (!any && (RCC_xmodsees(S, n->mod) == 2 || ((n->dexp || n->tagexp) && RCC_xmodsees(S, n->mod)))) any = n; }
+    if (any && !create) return any;
     if (!create) return NULL;
     if (x->nnames >= x->mnames) {
         int i, m = x->mnames ? x->mnames * 2 : 8192;
@@ -34,6 +37,7 @@ static RCC_Name *RCC_xentry(RCC_State *S, const RCC_Scp *sc, RCC_Sym *y, int cre
     }
     n = RCC_alloc(S, &S->perm, sizeof *n);
     n->sc = (RCC_Scp *)sc;
+    n->mod = mod;
     n->y = y;
     n->next = x->names[h & (uint32_t)(x->mnames - 1)];
     x->names[h & (uint32_t)(x->mnames - 1)] = n;
@@ -44,7 +48,6 @@ static RCC_Name *RCC_xentry(RCC_State *S, const RCC_Scp *sc, RCC_Sym *y, int cre
 static int RCC_xisfn(const RCC_Decl *d) { return d->kind == RCC_D_FUNC || (d->kind == RCC_D_TMPL && d->tm->kind == RCC_TM_FUNC); }
 static int RCC_xistag(const RCC_Decl *d) { return d->kind == RCC_D_TYPEDEF && d->ty->td == d; }
 
-/* Adds a declaration to a scope. The caller has dealt with redeclarations. */
 /* Do two templates take the same kinds of arguments? */
 static int RCC_xsamehead(const RCC_Tmpl *a, const RCC_Tmpl *b) {
     int i;
@@ -52,25 +55,39 @@ static int RCC_xsamehead(const RCC_Tmpl *a, const RCC_Tmpl *b) {
     return a->np == b->np;
 }
 
+/* A name has one meaning in a scope, except that a class or enumeration may share it with something that is no type. */
+static void RCC_xclash(RCC_State *S, const RCC_Decl *o, const RCC_Decl *d, const RCC_Sym *y) {
+    if (o && o != d && !(o->ty && o->ty->dep) && !(d->ty && d->ty->dep)) RCC_error(S, S->tok.loc, "'%s' is already declared as something else", y->name);
+}
+
+/* Adds a declaration to a scope. The caller has dealt with redeclarations. */
 static void RCC_xaddname(RCC_State *S, RCC_Scp *sc, RCC_Decl *d, RCC_Sym *y) {
-    if (sc->cls && sc->cls->curacc && d->sc == sc) d->acc = (uint8_t)sc->cls->curacc;
     RCC_Name *n = RCC_xentry(S, sc, y, 1);
+    const RCC_Decl *tm = n->tag && n->tag->kind == RCC_D_TMPL ? n->tag : NULL;
+    if (sc->cls && sc->cls->curacc && d->sc == sc) d->acc = (uint8_t)sc->cls->curacc;
     if (RCC_xisfn(d)) {
         RCC_Fl **p = &n->fn, *f;
+        RCC_xclash(S, n->d ? n->d : tm, d, y);
         for (; *p; p = &(*p)->next) {
             RCC_Decl *o = (*p)->d;
             if (o == d) return;
-            if (sc->kind == RCC_S_CLASS && o->sc != sc && d->sc == sc && !o->tm == !d->tm && o->ty && d->ty && y != S->x->y_ctor && (!d->tm || RCC_xsamehead(d->tm, o->tm)) && RCC_xsamesig(o->ty, d->ty, 1)) { (*p)->d = d; S->x->serial++; return; } /* hides one from a using-declaration */
+            if (sc->kind == RCC_S_CLASS && o->sc != sc && d->sc == sc && !o->tm == !d->tm && o->ty && d->ty && y != S->x->y_ctor && (!d->tm || RCC_xsamehead(d->tm, o->tm)) && RCC_xsamesig(o->ty, d->ty, 1) && (d->tm ? RCC_xsamecon(d->tm, o->tm) : RCC_xsamereq(d->reqtok, NULL, o->reqtok, NULL))) { (*p)->d = d; S->x->serial++; return; } /* hides one from a using-declaration */
         }
         f = RCC_alloc(S, &S->perm, sizeof *f);
         f->d = d;
+        f->acc = sc->cls ? (uint8_t)sc->cls->curacc : 0;
+        f->exp = S->x->exporting;
         f->pos = RCC_POS(S);
         if (f->pos < S->x->toks || f->pos >= S->x->toks + S->x->ntoks) f->pos = NULL;
         *p = f;
     } else if (RCC_xistag(d) || (d->kind == RCC_D_TMPL && d->tm->kind == RCC_TM_CLASS)) {
+        if (d->kind == RCC_D_TMPL || (n->d && (n->d->kind == RCC_D_NS || (n->d->kind == RCC_D_TYPEDEF && n->d->ty->uq != d->ty->uq)))) RCC_xclash(S, n->d ? n->d : n->fn ? n->fn->d : NULL, d, y);
         n->tag = d;
+        n->tagexp = S->x->exporting;
     } else {
+        RCC_xclash(S, n->fn ? n->fn->d : d->kind == RCC_D_NS || (d->kind == RCC_D_TYPEDEF && n->tag && d->ty->uq != n->tag->ty) ? n->tag : tm, d, y);
         n->d = d;
+        n->dexp = S->x->exporting;
     }
     S->x->serial++;
 }
@@ -79,6 +96,7 @@ static RCC_Decl *RCC_xnewdecl(RCC_State *S, int kind, RCC_Sym *name, RCC_Type *t
     RCC_Decl *d = RCC_newdecl(S, kind, name, ty);
     d->sc = S->x->c.sc;
     d->linkc = (uint8_t)S->x->linkc;
+    if (S->x->mods) { d->foreign = (uint8_t)RCC_xforeign(S); if (!S->x->nomod) d->mod = RCC_xmodhere(S); }
     return d;
 }
 
@@ -128,12 +146,32 @@ static void RCC_xmerge(RCC_State *S, RCC_Look *l, const RCC_Name *n) {
     }
 }
 
+/* The same for all modules that are visible. */
+static void RCC_xmodlook(RCC_State *S, const RCC_Scp *s, const RCC_Sym *y, RCC_Look *l) {
+    struct RCC_XState *x = S->x;
+    uint32_t h = y->hash ^ (uint32_t)((uintptr_t)s >> 5) * 0x9e3779b1u;
+    const RCC_Name *n;
+    RCC_Name k;
+    const RCC_Fl *f;
+    int see;
+    if (x->mnames) for (n = x->names[h & (uint32_t)(x->mnames - 1)]; n; n = n->next) {
+        if (n->y != y || n->sc != s || !(see = n->d && n->d->kind == RCC_D_NS ? 2 : RCC_xmodsees(S, n->mod))) continue;
+        if (see == 2) { RCC_xmerge(S, l, n); continue; }
+        k = *n;
+        if (!n->dexp) k.d = NULL;
+        if (!n->tagexp) k.tag = NULL;
+        for (f = n->fn, k.fn = NULL; f; f = f->next) if (f->exp) { k.fn = RCC_xfl(S, f->d, k.fn); k.fn->pos = f->pos; }
+        RCC_xmerge(S, l, &k);
+    }
+}
+
 /* A namespace and those that count as part of it. dirs: also using directives. */
 static void RCC_xnslook(RCC_State *S, RCC_Scp *s, RCC_Sym *y, RCC_Look *l, int dirs) {
     int i;
     if (s->busy) return;
     s->busy = 1;
-    RCC_xmerge(S, l, RCC_xentry(S, s, y, 0));
+    if (S->x->mods && s->d) RCC_xmodlook(S, s, y, l);
+    else RCC_xmerge(S, l, RCC_xentry(S, s, y, 0));
     for (i = 0; i < s->nuse; i++)
         if (dirs || (s->use[i]->inl && s->use[i]->up == s)) RCC_xnslook(S, s->use[i], y, l, dirs);
     s->busy = 0;
@@ -218,6 +256,7 @@ static int RCC_xlookin(RCC_State *S, RCC_Scp *s, RCC_Sym *y, RCC_Look *l) {
     if (s->kind == RCC_S_CLASS) {
         if (s->cls) RCC_xcomplete(S, s->cls->ty);
         RCC_xclslook(S, s->cls, y, l);
+        l->in = s->cls;
     } else {
         RCC_xnslook(S, s, y, l, 0);
         if (!RCC_xfound(l)) RCC_xnslook(S, s, y, l, 1);
@@ -315,6 +354,7 @@ static int RCC_xlookup(RCC_State *S, RCC_Sym *y, RCC_Look *l) {
             if (s->cls->lambda) continue;
             S->x->unq = 1;
             RCC_xclslook(S, s->cls, y, l);
+            l->in = s->cls;
         } else { RCC_xunqns(S, s, y, l); RCC_xbefore(S, l); }
         if (RCC_xfound(l)) return 1;
     }

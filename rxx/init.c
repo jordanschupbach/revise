@@ -14,6 +14,7 @@ static RCC_Node *RCC_xmkctor(RCC_State *S, RCC_Type *t, RCC_Decl *d, RCC_Node *a
     RCC_Node *n, *a, *next, **pa;
     RCC_Field *p;
     if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
+    if (d->sc->cls) RCC_xaccess(S, d->sc->cls, d, NULL, loc);
     if (args && !args->next && RCC_xtrivcopy(d)) {
         a = RCC_xconvert(S, args, RCC_xparms(d)->ty, 0, "copy");
         n = RCC_node(S, RCC_N_CAST, t->uq, a, NULL);
@@ -44,7 +45,7 @@ static RCC_Node *RCC_xmkctor(RCC_State *S, RCC_Type *t, RCC_Decl *d, RCC_Node *a
         pa = &a->next;
     }
     if (S->f) S->f->hascall = 1;
-    return n;
+    return d->imm ? RCC_ximmediate(S, n, loc) : n;
 }
 
 static RCC_Decl *RCC_xpickctor(RCC_State *S, RCC_Type *t, RCC_Node *args, int fl, uint32_t loc) {
@@ -114,23 +115,65 @@ static RCC_Node *RCC_xexplconv(RCC_State *S, RCC_Type *t, RCC_Node *n, uint32_t 
     return RCC_xvc(n) ? RCC_xconvert(S, n, t, 0, "initialization") : n;
 }
 
+/* Does t(args) give the members of an aggregate their values? */
+static int RCC_xparenagg(RCC_State *S, RCC_Type *t, RCC_Node *args) {
+    RCC_Ics c;
+    if (S->std < 2020 || !args) return 0;
+    if (t->kind == RCC_ARRAY) return args->next || args->op == RCC_N_XBRACE || args->ty->kind != RCC_ARRAY || args->ty->uq->base != t->base;
+    if (!RCC_xisagg(S, t) || !RCC_xelems(t)) return 0;
+    if (args->next) return 1;
+    if (args->op == RCC_N_XBRACE) return !(RCC_xelemcount(args) == 1 && args->b->ty->uq == t);
+    memset(&c, 0, sizeof c); /* maybe it is a t, or can be converted to one */
+    RCC_xics(S, args, RCC_xref(S, RCC_xqual(S, t, RCC_CONST), 1), 0, &c);
+    return c.rank == RCC_CV_NO;
+}
+
+static int RCC_xelems(const RCC_Type *t) {
+    const RCC_Field *f;
+    for (f = t->rec->fields; f && !(f->name || f->isbase || f->bitw < 0); f = f->next) {}
+    return f != NULL;
+}
+
+static RCC_Node *RCC_xaggparen(RCC_State *S, RCC_Type *t, RCC_Node *args, uint32_t loc) {
+    RCC_Agg g;
+    RCC_Node *n;
+    if (t->kind == RCC_ARRAY && t->len < 0) t = RCC_xarray(S, t->base, RCC_xcount(args), NULL);
+    n = RCC_node(S, RCC_N_XAGG, t, NULL, NULL);
+    n->loc = loc;
+    memset(&g, 0, sizeof g);
+    g.tail = &n->b;
+    g.paren = 1;
+    g.at = loc;
+    RCC_xaggr(S, &g, t, 0, &args, loc);
+    if (args) RCC_error(S, args->loc, "too many initializers for '%s'", RCC_xtystr(S, t));
+    n->sub = (uint8_t)g.holes;
+    n->c = g.self;
+    return n;
+}
+
 static RCC_Node *RCC_xconstruct(RCC_State *S, RCC_Type *t, RCC_Node *args, int fl, uint32_t loc) {
     RCC_Node *a;
     if (t->dep) { a = RCC_xdepnode(S); a->ty = t; return a; }
     for (a = args; a; a = a->next) if (RCC_xisdep(a) && a->op != RCC_N_XOVL && a->op != RCC_N_XBRACE) { a = RCC_xdepnode(S); a->ty = t; return a; }
     if (!t->ref) t = RCC_xuq(S, t);
     if (!args) return RCC_xvalueinit(S, t, loc);
+    if (t->ref && args->next && S->std >= 2020) args = RCC_xconstruct(S, RCC_xuq(S, t->base), args, fl, loc);
+    if (t->kind == RCC_ARRAY && !args->next && args->op != RCC_N_XBRACE) {
+        if ((a = RCC_xstrinit(S, t, args)) != NULL) return a;
+        if (args->ty->uq == t) return RCC_node(S, RCC_N_CAST, t, args, NULL);
+    }
     if (RCC_xisclass(t)) {
         if (!RCC_xcomplete(S, t)) RCC_error(S, loc, "'%s' is incomplete", RCC_xtystr(S, t));
         if (RCC_xclsof(t)->abstract) RCC_error(S, loc, "'%s' is an abstract class", RCC_xtystr(S, t));
         if (!args->next && args->op != RCC_N_XBRACE && args->op != RCC_N_XOVL && args->ty->uq == t && !RCC_xvc(args)) return args;
+        if (fl & RCC_I_DIRECT && RCC_xparenagg(S, t, args)) return RCC_xaggparen(S, t, args, loc);
         if (!args->next && fl & RCC_I_DIRECT && RCC_xisclass(args->ty) && args->ty->uq != t && (a = RCC_xexplconv(S, t, args, loc)) != NULL) return a;
         {
             RCC_Decl *d = RCC_xpickctor(S, t, args, fl, loc);
-            if (S->x->c.trait && d->acc) RCC_error(S, loc, "the constructor is not public");
             return RCC_xmkctor(S, t, d, args, loc);
         }
     }
+    if (t->kind == RCC_ARRAY && fl & RCC_I_DIRECT && RCC_xparenagg(S, t, args)) return RCC_xaggparen(S, t, args, loc);
     if (args->next) RCC_error(S, loc, "too many initializers for '%s'", RCC_xtystr(S, t));
     return RCC_xconvert(S, args, t, fl, "initialization");
 }
@@ -188,7 +231,7 @@ static void RCC_xaggelem(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, RCC
         return;
     }
     if (!t->ref && (s = RCC_xstrinit(S, t, e)) != NULL) { *cur = e->next; RCC_xelt(S, g, s, t, off, bf); return; }
-    if (!t->ref && RCC_xisagg(S, t)) {
+    if (!t->ref && !g->paren && RCC_xisagg(S, t)) {
         RCC_Ics c;
         memset(&c, 0, sizeof c);
         c.rank = RCC_CV_NO;
@@ -197,7 +240,7 @@ static void RCC_xaggelem(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, RCC
     }
     *cur = e->next;
     e->next = NULL;
-    if (!t->ref && RCC_xnarrows(S, e, t)) RCC_error(S, e->loc, "narrowing conversion from '%s' to '%s' in a braced list", RCC_xtystr(S, e->ty), RCC_xtystr(S, t));
+    if (!t->ref && !g->paren && RCC_xnarrows(S, e, t)) RCC_error(S, e->loc, "narrowing conversion from '%s' to '%s' in a braced list", RCC_xtystr(S, e->ty), RCC_xtystr(S, t));
     RCC_xelt(S, g, RCC_xconvert(S, e, t, 0, "initialization"), t, off, bf);
 }
 
@@ -245,7 +288,7 @@ static void RCC_xaggr(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, RCC_No
             } else if (f->def) {
                 RCC_Node *self = g->self;
                 if (!self && S->f) self = g->self = RCC_slotnode(S, RCC_xptr(S, t), RCC_newslot(S, 8, 8));
-                RCC_xelt(S, g, RCC_xnsdmi(S, c, f, self ? off ? RCC_xoffset(S, self, off, RCC_xptr(S, t)) : self : RCC_num(S, RCC_xptr(S, t), 0)), f->ty, off + f->off, f);
+                RCC_xelt(S, g, RCC_xnsdmi(S, c, f, self ? off ? RCC_xoffset(S, self, off, RCC_xptr(S, t)) : self : RCC_num(S, RCC_xptr(S, t), 0), g->at ? g->at : loc), f->ty, off + f->off, f);
             } else RCC_xaggrest(S, g, f->ty, off + f->off, loc);
             first = 0;
         }
@@ -298,6 +341,7 @@ static RCC_Node *RCC_xbraceinit(RCC_State *S, RCC_Type *t, RCC_Node *b, int fl, 
         n = RCC_node(S, RCC_N_XAGG, t, NULL, NULL);
         n->loc = loc;
         memset(&g, 0, sizeof g);
+        g.at = b->u.i ? (uint32_t)b->u.i : loc;
         g.tail = &n->b;
         RCC_xaggr(S, &g, t, 0, &cur, loc);
         if (cur) RCC_error(S, cur->loc, "too many initializers for '%s'", RCC_xtystr(S, t));

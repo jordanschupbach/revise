@@ -25,11 +25,6 @@ static const char RCC_memexit[] =
     "int atexit(void (*f)(void)) { E *e = malloc(sizeof *e); if (!e) return -1; e->f = f; e->next = all; all = e; return 0; }\n"
     "__attribute__((destructor)) static void end(void) { E *e; while ((e = all) != 0) { all = e->next; e->f(); free(e); } }\n";
 
-static int RCC_missing(RCC_State *S, const char *name) {
-    const RCC_Sym *y = RCC_intern(S, name);
-    return y->link && S->lsym[y->link - 1].sec == RCC_SEC_UNDEF && S->lsym[y->link - 1].refd;
-}
-
 static void RCC_ownexit(RCC_State *S, int need) {
     if (need || RCC_missing(S, S->os == RCC_MACOS ? "_atexit" : "atexit")) RCC_dosource(S, "<atexit>", RCC_memexit);
 }
@@ -49,6 +44,7 @@ static void RCC_dorelocate(RCC_State *S, const char *unused, const char *unused2
     (void)unused; (void)unused2;
     if (S->arch != RCC_HOST_ARCH || S->os != RCC_HOST_OS) RCC_error(S, 0, "cannot run code for another system");
     if (S->relocated) RCC_error(S, 0, "already relocated");
+    RCC_runtime(S);
     RCC_EXT_RUNLIBS(S)
     RCC_ownexit(S, 0);
     RCC_opendlls(S);

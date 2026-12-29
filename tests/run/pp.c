@@ -49,6 +49,7 @@ int main(void) {
 b"[1] == 'b'); CHECK(sizeof "\x41" "B" == 3); /* no // comment \
     CHECK(0); */ CHECK(1); // line comment \
     CHECK(0);
+    CHECK(!strcmp(XSTR(XSTR(\u00C1b)), "\"\\u00C1b\""));
     CHECK(L'\u00e9' == 0xe9 && !strcmp("\u00e9", "\xc3\xa9")); CHECK(_Pragma("once") 1);
     DONE();
 }

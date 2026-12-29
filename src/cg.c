@@ -329,7 +329,8 @@ static void RCC_emitfunc(RCC_State *S, RCC_Decl *d, RCC_Func *f) {
     d->defined |= 4;
     d->used = 1;
     sym = RCC_link(S, d);
-    S->nland = S->nfix = S->nfree = S->ndead = S->frame = S->ldtmp = S->regsave = S->framesize = 0;
+    S->nland = S->nfix = S->nfree = S->ndead = S->ldtmp = S->regsave = S->framesize = 0;
+    S->frame = S->opt && S->os == RCC_WINDOWS && f->hasalloca ? 224 : 0; /* for the saved registers, which unwinding needs near rbp */
     S->busy = 0;
     S->usedcallee = RCC_EXT_SAVES(d);
     if (f->nins > S->cloc) { free(S->loc); S->cloc = f->nins + f->nins / 2; S->loc = RCC_xrealloc(S, NULL, (size_t)S->cloc * sizeof *S->loc); }

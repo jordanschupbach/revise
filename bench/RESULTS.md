@@ -9,6 +9,91 @@ Since phase 8, times are the fastest of many interleaved runs instead of the
 mean, because other programs were running on the machine; do not compare them
 too closely with older sections.
 
+# After the language versions (C89 to C23, C++98 to C++23)
+
+Measured with g++ 16.2 and clang 22.1. The machine was busier than for the last
+section: gcc itself took up to 10% longer on the same input, so compare the columns of
+one table with each other.
+
+## rcc: Size
+
+| | rcc | TCC |
+|---|---|---|
+| stripped binary | 490 KiB | 391 KiB |
+| source lines | 15738 | not measured |
+
+## rcc: Compile speed (milliseconds, source to object file)
+
+| input | rcc | rcc built by itself | rcc -O2 | tcc | gcc -O0 | gcc -O2 | clang -O0 | clang -O2 |
+|---|---|---|---|---|---|---|---|---|
+| rcc itself | 15.9 | 20.3 | 53.4 | 13.6 | 936.7 | 6992.4 | 278.3 | 4369.6 |
+| lua | 16.6 | 22.4 | 38.7 | 17.1 | 772.5 | 4429.0 | 252.7 | 2647.7 |
+| sqlite | 57.9 | 75.5 | 153.9 | 47.9 | 2406.4 | 18661.7 | 672.2 | 11040.2 |
+
+## rcc: Output speed (milliseconds to run)
+
+| program | rcc -O0 | rcc -O2 | tcc | gcc -O0 | gcc -O2 | clang -O2 |
+|---|---|---|---|---|---|---|
+| fannkuch | 14.0 | 8.8 | 14.8 | 13.6 | 9.3 | 9.4 |
+| hash | 123.2 | 105.2 | 130.7 | 116.8 | 86.1 | 92.2 |
+| matmul | 241.2 | 43.0 | 241.0 | 239.6 | 20.3 | 35.3 |
+| nbody | 41.7 | 16.1 | 47.5 | 47.0 | 15.0 | 15.2 |
+| vm | 72.4 | 35.2 | 62.9 | 91.3 | 86.5 | 36.6 |
+
+
+## r++: Size
+
+| | r++ | of which rcc |
+|---|---|---|
+| stripped binary | 1174 KiB | 490 KiB |
+| source lines | 37426 | 15738 |
+
+## r++: Compile speed (milliseconds, source to object file)
+
+| input | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| hello | 18.8 | 19.0 | 146.0 | 147.0 | 164.5 | 166.5 |
+| json | 45.8 | 51.8 | 453.4 | 681.9 | 318.6 | 522.0 |
+| headers | 61.5 | 62.1 | 527.9 | 523.8 | 562.0 | 573.7 |
+| pugixml | 45.4 | 64.5 | 799.8 | 3183.4 | 422.3 | 1930.6 |
+| format | 58.3 | 72.3 | 867.7 | 2103.0 | 527.2 | 1377.2 |
+| nlohmann | 120.0 | 147.6 | 1199.5 | 2005.5 | 907.6 | 1500.9 |
+
+## r++: Output speed (milliseconds to run)
+
+| program | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| except | 60.7 | 47.2 | 45.7 | 31.7 | 55.7 | 47.9 |
+| json | 216.0 | 19.2 | 147.8 | 15.3 | 149.4 | 15.1 |
+| map | 111.2 | 42.2 | 105.3 | 38.9 | 95.0 | 28.3 |
+| sort | 112.6 | 29.8 | 49.8 | 28.1 | 62.5 | 26.6 |
+| string | 58.0 | 9.2 | 39.5 | 7.5 | 41.5 | 8.3 |
+| vec3 | 29.7 | 4.2 | 23.7 | 4.0 | 30.0 | 4.7 |
+| virtual | 75.1 | 12.0 | 76.2 | 11.8 | 77.0 | 12.4 |
+
+## r++: Size of the programs (KiB, stripped)
+
+| program | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| except | 5.8 | 5.6 | 14.3 | 14.3 | 14.2 | 14.2 |
+| json | 101.5 | 26.0 | 94.5 | 38.5 | 94.4 | 30.4 |
+| map | 30.4 | 9.8 | 34.3 | 14.3 | 34.3 | 14.2 |
+| sort | 44.8 | 19.8 | 46.3 | 22.2 | 62.2 | 22.2 |
+| string | 46.2 | 14.0 | 46.3 | 18.3 | 46.3 | 18.3 |
+| vec3 | 13.1 | 6.5 | 18.3 | 14.2 | 18.2 | 14.2 |
+| virtual | 20.8 | 6.8 | 30.3 | 14.3 | 30.3 | 14.2 |
+
+
+In short:
+
+- **Size is the cost.** All versions together made rcc 15% larger (426 to 490 KiB, 1,540
+  more lines; now 25% larger than TCC) and r++ 21% larger (970 to 1,174 KiB, 5,258
+  more lines, of which rcc's are part).
+- Compile speed: rcc takes 0.97 (Lua) to 1.21 (SQLite) times as long as TCC, as before.
+  On its own source it went from 1.10 to 1.17 times. r++ `-O0` takes 8 to 18 times
+  less time than g++ `-O0`, also as before.
+- Output speed did not change by more than the noise.
+
 # r++ (the C++ compiler, all phases of its plan)
 
 Produced by `make bench-rxx` (see `cxx.sh`), with g++ 16.2 and clang++ 23.1, the same libstdc++

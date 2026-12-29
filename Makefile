@@ -27,10 +27,14 @@ $(B)/test: tools/test.c
 	@mkdir -p $(B)
 	$(CC) $< -o $@
 
-test: test-run test-driver test-api test-link test-bootstrap test-cross
+test: test-run test-std test-driver test-api test-link test-bootstrap test-cross
 
 test-run: $(B)/rcc $(B)/test
 	$(B)/test -rcc "$(LIMIT) $(B)/rcc" -wrap "$(LIMIT)" $(TESTS)
+
+# which version of C has which feature
+test-std: $(B)/rcc
+	bash tests/std/run.sh $(B)/rcc c $(B)
 
 # command-line options, warnings and exit codes
 test-driver: $(B)/rcc

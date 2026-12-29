@@ -20,6 +20,7 @@ typedef struct RCC_CFrame {
 #define RCC_PTAG ((uint64_t)0x1ffd << 50)
 #define RCC_PBIAS 0x40000000
 #define RCC_PSYM 0x20000 /* objects from here on are link symbols */
+#define RCC_PHEAP 0x18000 /* ... and between them, those that "new" has made */
 static int RCC_xisaddr(int64_t v) { return (uint64_t)v >> 50 == 0x1ffd; }
 static int RCC_xpobj(int64_t v) { return (int)((uint64_t)v >> 32 & 0x3ffff); }
 static int64_t RCC_xpoff(int64_t v) { return (int64_t)((uint64_t)v & 0xffffffffu) - RCC_PBIAS; }
@@ -70,6 +71,11 @@ static char *RCC_xcmem(RCC_State *S, int64_t p, int64_t n, int wr) {
             size = (int64_t)(S->sec[y->sec].d.n - y->val);
             m = S->sec[y->sec].d.p + y->val;
         }
+    } else if (o >= RCC_PHEAP) {
+        o -= RCC_PHEAP;
+        if (o >= x->nheap || !x->heap[o].p) RCC_xcfail(S, "a pointer to memory that was freed");
+        size = x->heap[o].size;
+        m = x->heap[o].p;
     } else {
         if (o >= x->nobj) RCC_xcfail(S, "a pointer to an object that no longer exists");
         size = x->obj[o].size;
@@ -80,12 +86,107 @@ static char *RCC_xcmem(RCC_State *S, int64_t p, int64_t n, int wr) {
     return m + off;
 }
 
+/* The entry of a vtable at address p. */
+static int RCC_xvtload(RCC_State *S, int64_t p, RCC_Val *v) {
+    RCC_Decl *d;
+    RCC_VTab *t;
+    int64_t off = RCC_xpoff(p);
+    if (!RCC_xisaddr(p) || RCC_xpobj(p) < RCC_PSYM) return 0;
+    d = S->lsym[RCC_xpobj(p) - RCC_PSYM].decl;
+    if (!d || (d->sp != RCC_SP_VTABLE && d->sp != RCC_SP_CVTABLE)) return 0;
+    t = d->sp == RCC_SP_VTABLE ? RCC_xbuildvt(S, d->ns->cls, 0, d->ns->cls) : RCC_xbuildvt(S, d->ns->cls, d->val, RCC_xclsof(d->alt->ty));
+    if (off < 0 || off & 7 || off / 8 >= t->n) RCC_xcfail(S, "access outside of an object");
+    if (t->e[off / 8].kind == RCC_VE_NUM) v->i = t->e[off / 8].v;
+    else if (t->e[off / 8].kind == RCC_VE_FN) v->i = RCC_xmkaddr(RCC_PSYM + RCC_link(S, RCC_xventfn(S, &t->e[off / 8])), 0);
+    else RCC_xcfail(S, "the type of an object is asked for");
+    return 1;
+}
+
+/* operator new and delete. */
+static int RCC_xcheap(RCC_State *S, const RCC_Decl *d, const RCC_Val *a, RCC_Val *r) {
+    struct RCC_XState *x = S->x;
+    const RCC_Field *p = d->ty->params;
+    RCC_Obj *o;
+    if (d->sc != x->glob || !p) return 0;
+    if (d->name == x->y_new || d->name == x->y_newa) {
+        if (p->next && p->next->ty == S->t_voidp) { r->i = a[1].i; return 1; } /* placement */
+        if (S->std < 2020) RCC_xcfail(S, "'new' needs -std=c++20 or later");
+        if (a[0].i < 0 || a[0].i > 1 << 26 || x->nheap >= RCC_PSYM - RCC_PHEAP) RCC_xcfail(S, "too much memory is allocated");
+        RCC_GROW(S, x->heap, x->nheap, x->cheap);
+        o = &x->heap[x->nheap];
+        o->size = a[0].i;
+        o->p = RCC_xrealloc(S, NULL, (size_t)o->size + 1);
+        memset(o->p, 0, (size_t)o->size);
+        r->i = RCC_xmkaddr(RCC_PHEAP + x->nheap++, 0);
+        return 1;
+    }
+    if (d->name != x->y_delete && d->name != x->y_deletea) return 0;
+    if (!a[0].i || (p->next && p->next->ty == S->t_voidp)) return 1;
+    if (!RCC_xisaddr(a[0].i) || RCC_xpobj(a[0].i) < RCC_PHEAP || RCC_xpobj(a[0].i) >= RCC_PSYM || RCC_xpoff(a[0].i)) RCC_xcfail(S, "'delete' of something that is not from 'new'");
+    RCC_xcmem(S, a[0].i, 0, 1);
+    o = &x->heap[RCC_xpobj(a[0].i) - RCC_PHEAP];
+    free(o->p);
+    o->p = NULL;
+    return 1;
+}
+
+/* The library functions that long double needs on systems where no processor has it. */
+static int RCC_xsoftld(const char *n, const RCC_Val *a, RCC_Val *r) {
+    static const char full[][16] = {"__addtf3", "__subtf3", "__multf3", "__divtf3", "__eqtf2", "__netf2", "__lttf2", "__letf2", "__gttf2", "__getf2", "__floatsitf", "__floatunsitf",
+        "__floatditf", "__floatunditf", "__extendsftf2", "__extenddftf2", "__trunctfsf2", "__trunctfdf2", "__fixtfsi", "__fixunstfsi", "__fixtfdi", "__fixunstfdi"};
+    long double x = a[0].l, y = a[1].l;
+    size_t i;
+    for (i = 0; i < sizeof full / sizeof *full && strcmp(n, full[i]); i++) {}
+    switch (i) {
+    case 0: r->l = x + y; return 1;
+    case 1: r->l = x - y; return 1;
+    case 2: r->l = x * y; return 1;
+    case 3: if (y == 0) return 0; r->l = x / y; return 1;
+    case 4: case 5: r->i = !(x == y); return 1;
+    case 6: case 7: r->i = x < y ? -1 : x == y ? 0 : 1; return 1;
+    case 8: case 9: r->i = x > y ? 1 : x == y ? 0 : -1; return 1;
+    case 10: r->l = (long double)(int32_t)a[0].i; return 1;
+    case 11: r->l = (long double)(uint32_t)a[0].i; return 1;
+    case 12: r->l = (long double)a[0].i; return 1;
+    case 13: r->l = (long double)(uint64_t)a[0].i; return 1;
+    case 14: r->l = (long double)a[0].f; return 1;
+    case 15: r->l = (long double)a[0].d; return 1;
+    case 16: r->f = (float)x; return 1;
+    case 17: r->d = (double)x; return 1;
+    case 18: if (!(x > -2147483649.0L && x < 2147483648.0L)) return 0; r->i = (int32_t)x; return 1;
+    case 19: if (!(x > -1 && x < 4294967296.0L)) return 0; r->i = (int32_t)(uint32_t)x; return 1;
+    case 20: if (!(x >= -9223372036854775808.0L && x < 9223372036854775808.0L)) return 0; r->i = (int64_t)x; return 1;
+    case 21: if (!(x > -1 && x < 18446744073709551616.0L)) return 0; r->i = (int64_t)(uint64_t)x; return 1;
+    }
+    return 0;
+}
+
+/* The long double at b, which is in the format of the target: the opposite of RCC_ldbytes. */
+static long double RCC_xldvalue(RCC_State *S, const uint8_t *b) {
+    uint64_t lo = RCC_rd((const char *)b, 8), hi = RCC_rd((const char *)b + 8, S->arch == RCC_X64 ? 2 : 8);
+    int top = (int)(S->arch == RCC_X64 ? hi : hi >> 48), e = (top & 0x7fff) - 16383;
+    long double f, two64 = 18446744073709551616.0L, zero = 0;
+    if (S->arch == RCC_X64) { f = (long double)lo / 9223372036854775808.0L; hi = lo << 1; lo = 0; }
+    else { hi &= ((uint64_t)1 << 48) - 1; f = 1 + ((long double)hi + (long double)lo / two64) / 281474976710656.0L; }
+    if (e == 16384) f = hi | lo ? zero / zero : 1 / zero;
+    else if (e == -16383) f = 0;
+    else {
+        for (; e >= 64; e -= 64) f *= two64;
+        for (; e <= -64; e += 64) f /= two64;
+        for (; e > 0; e--) f *= 2;
+        for (; e < 0; e++) f /= 2;
+    }
+    return top & 0x8000 ? -f : f;
+}
+
 static RCC_Val RCC_xldval(RCC_State *S, int mt, int64_t p) {
     static const uint8_t size[] = {0, 1, 1, 2, 2, 4, 4, 8, 4, 8, 16};
     RCC_Val v;
-    const char *m = RCC_xcmem(S, p, mt == RCC_LD ? S->ldsize : size[mt], 0);
+    const char *m;
     int8_t a; uint8_t b; int16_t c; uint16_t d; int32_t e;
     memset(&v, 0, sizeof v);
+    if (mt == RCC_I64 && RCC_xvtload(S, p, &v)) return v;
+    m = RCC_xcmem(S, p, mt == RCC_LD ? S->ldsize : size[mt], 0);
     switch (mt) {
     case RCC_I8: memcpy(&a, m, 1); v.i = a; break;
     case RCC_U8: memcpy(&b, m, 1); v.i = b; break;
@@ -94,7 +195,7 @@ static RCC_Val RCC_xldval(RCC_State *S, int mt, int64_t p) {
     case RCC_I32: case RCC_U32: memcpy(&e, m, 4); v.i = e; break;
     case RCC_I64: case RCC_F64: memcpy(&v.i, m, 8); break;
     case RCC_F32: memcpy(&v.f, m, 4); break;
-    case RCC_LD: memcpy(&v.l, m, sizeof v.l < 16 ? sizeof v.l : 16); break;
+    case RCC_LD: v.l = RCC_xldvalue(S, (const uint8_t *)m); break;
     }
     return v;
 }
@@ -110,7 +211,7 @@ static void RCC_xstval(RCC_State *S, int mt, int64_t p, RCC_Val v) {
     case 2: memcpy(m, &c, 2); break;
     case 4: if (mt == RCC_F32) memcpy(m, &v.f, 4); else memcpy(m, &e, 4); break;
     case 8: memcpy(m, &v.i, 8); break;
-    default: memset(m, 0, 16); memcpy(m, &v.l, sizeof v.l < 10 ? sizeof v.l : 10); break;
+    default: RCC_ldbytes(S, v.l, (uint8_t *)m); break;
     }
 }
 
@@ -125,7 +226,7 @@ static RCC_Val RCC_xcval(RCC_State *S, RCC_CFrame *k, int v) {
         memset(&r, 0, sizeof r);
         if (i->ty == RCC_F32) { union { float f; int32_t i; } a; a.i = (int32_t)i->imm; r.f = a.f; }
         else if (i->ty == RCC_F64) r.i = i->imm;
-        else if (i->a) { memcpy(&r.l, S->sec[S->lsym[i->a].sec].d.p + S->lsym[i->a].val, sizeof r.l < 10 ? sizeof r.l : 10); }
+        else if (i->a) r.l = RCC_xldvalue(S, (const uint8_t *)S->sec[S->lsym[i->a].sec].d.p + S->lsym[i->a].val);
         else r.l = 0;
         return r;
     case RCC_ADDR: memset(&r, 0, sizeof r); r.i = RCC_xmkaddr(RCC_PSYM + i->a, i->imm); return r;
@@ -188,6 +289,10 @@ static void RCC_xcins(RCC_State *S, RCC_CFrame *k, int v) {
     memset(&r, 0, sizeof r);
     switch (i->op) {
     case RCC_NOP: case RCC_FENCE: return;
+    case RCC_TLSADDR: /* only while the variable itself is initialized */
+        if (!RCC_xisaddr(a.i) || RCC_xpobj(a.i) < RCC_PSYM || S->lsym[RCC_xpobj(a.i) - RCC_PSYM].decl->cstate != 1) RCC_xcfail(S, "a thread-local variable is used");
+        r = a;
+        break;
     case RCC_COPY: r = a; if (i->fl & RCC_CEVAL) r.i = 1; break;
     case RCC_NEG: case RCC_NOT: case RCC_SX8: case RCC_ZX8: case RCC_SX16: case RCC_ZX16: case RCC_SX32: case RCC_ZX32: case RCC_TRUNC:
         r.i = RCC_foldun(i->op, a.i);
@@ -248,14 +353,19 @@ static void RCC_xcins(RCC_State *S, RCC_CFrame *k, int v) {
         int j, n = i->c, first = i->b, o = 0;
         if (!RCC_xisaddr(fn) || (o = RCC_xpobj(fn)) < RCC_PSYM) RCC_xcfail(S, "a call through a pointer that is not constant");
         d = S->lsym[o - RCC_PSYM].decl;
-        if (!d || d->kind != RCC_D_FUNC) RCC_xcfail(S, "an unknown function is called");
+        if (d && d->kind != RCC_D_FUNC) RCC_xcfail(S, "an unknown function is called");
         for (j = 0; j < 8; j++) args[j] = k->v[0];
         for (j = 0; j < n; j++) {
             RCC_Val t = RCC_xcval(S, k, f->arg[first + j].v);
             if (f->arg[first + j].reg >= 0 && f->arg[first + j].reg < 64) regs[f->arg[first + j].reg] = t;
             if (j < 8) args[j] = t;
         }
+        if (!d) {
+            if (!RCC_xsoftld(S->lsym[o - RCC_PSYM].name, args, &r)) RCC_xcfail(S, "an unknown function is called");
+            break;
+        }
         if (d->linkc && d->name && !d->cexpr && RCC_xclibcall(S, d->name->name, args, &r)) { if (ty == RCC_I32) r.i = (int32_t)r.i; break; }
+        if (RCC_xcheap(S, d, args, &r)) break;
         ok = k->base;
         g = RCC_xcfn(S, d);
         RCC_xcall1(S, g, regs, ok, 0, &ret);
@@ -307,7 +417,7 @@ static void RCC_xcall1(RCC_State *S, RCC_Func *f, const RCC_Val *regs, int out, 
     x->cframe = &k;
     k.v = (RCC_Val *)(void *)k.mem;
     k.base = mark;
-    if (mark + f->nslot >= RCC_PSYM) RCC_xcfail(S, "too many objects");
+    if (mark + f->nslot >= RCC_PHEAP) RCC_xcfail(S, "too many objects");
     for (i = 0; i < f->nslot; i++) {
         RCC_Obj *o;
         RCC_GROW(S, x->obj, x->nobj, x->cobj);
@@ -358,7 +468,7 @@ done:
     x->cdepth--;
 }
 
-typedef struct { jmp_buf jb, *old; int nobj, depth; int64_t steps, max; RCC_CFrame *frame; RCC_CMem *mem; RCC_Soft *soft; } RCC_CSave;
+typedef struct { jmp_buf jb, *old; int nobj, nheap, depth; int64_t steps, max; RCC_CFrame *frame; RCC_CMem *mem; RCC_Soft *soft; } RCC_CSave;
 
 static void RCC_xcfreeto(RCC_State *S, RCC_CMem *to) {
     while (S->x->cmem != to) { RCC_CMem *m = S->x->cmem; S->x->cmem = m->up; free(m->p); free(m); }
@@ -367,6 +477,7 @@ static void RCC_xcfreeto(RCC_State *S, RCC_CMem *to) {
 static void RCC_xcleave(RCC_State *S, RCC_CSave *c) {
     struct RCC_XState *x = S->x;
     RCC_xcfreeto(S, c->mem);
+    while (x->nheap > c->nheap) free(x->heap[--x->nheap].p);
     x->cerr = c->old;
     x->nobj = c->nobj;
     x->cdepth = c->depth;
@@ -378,6 +489,7 @@ static void RCC_xcenter(RCC_State *S, RCC_CSave *c, int64_t steps) {
     struct RCC_XState *x = S->x;
     c->old = x->cerr;
     c->nobj = x->nobj;
+    c->nheap = x->nheap;
     c->depth = x->cdepth;
     c->frame = x->cframe;
     c->mem = x->cmem;
@@ -387,6 +499,13 @@ static void RCC_xcenter(RCC_State *S, RCC_CSave *c, int64_t steps) {
     x->maxsteps = x->steps + steps;
 }
 
+/* Has everything been deleted? */
+static int RCC_xnoleak(RCC_State *S, int from) {
+    int i;
+    for (i = from; i < S->x->nheap; i++) if (S->x->heap[i].p) { S->x->why = "memory from 'new' is not deleted"; return 0; }
+    return 1;
+}
+
 /* Runs the current function up to block stop. Returns 0 if it is not constant. */
 static int RCC_xrun(RCC_State *S, int stop) {
     RCC_CSave c;
@@ -394,7 +513,7 @@ static int RCC_xrun(RCC_State *S, int stop) {
     RCC_Fn *fn = S->x->fnstk;
     volatile int ok = 0;
     RCC_xcenter(S, &c, 1 << 24);
-    if (!setjmp(c.jb)) { RCC_xcall1(S, S->f, NULL, 0, stop, &r); ok = 1; }
+    if (!setjmp(c.jb)) { RCC_xcall1(S, S->f, NULL, 0, stop, &r); ok = RCC_xnoleak(S, c.nheap); }
     while (S->x->fnstk != fn) RCC_xpopfn(S);
     RCC_xcleave(S, &c);
     return ok;
@@ -483,7 +602,7 @@ static int RCC_xconstbytes(RCC_State *S, RCC_Node *n, RCC_Type *t, char **buf, R
         int o = S->x->nobj;
         RCC_xcall1(S, S->f, NULL, 0, stop, &r);
         if (size) memcpy(b, S->x->obj[o + s].p, (size_t)size);
-        ok = 1;
+        ok = RCC_xnoleak(S, c.nheap);
     }
     while (S->x->fnstk != fn) RCC_xpopfn(S);
     RCC_xcleave(S, &c);
@@ -491,6 +610,92 @@ static int RCC_xconstbytes(RCC_State *S, RCC_Node *n, RCC_Type *t, char **buf, R
     if (ok) ok = RCC_xscanaddr(S, b, size, rel);
     *buf = b;
     return ok;
+}
+
+/* Readies the local variables in n for its evaluation: constants get their
+   value, others cannot be read. */
+static void RCC_xoutervars(RCC_State *S, const RCC_Node *n) {
+    for (; n; n = n->a) {
+        const RCC_Node *p;
+        if (n->op == RCC_N_VAR) {
+            RCC_Decl *d = n->u.d;
+            RCC_Node *c = d->kind == RCC_D_LOCAL && d->cbuf && !d->vla ? RCC_xconstnode(S, d) : NULL;
+            if (d->kind != RCC_D_LOCAL || d->slot <= 0 || d->slot >= S->f->nslot) return;
+            if (c) RCC_genstore(S, RCC_declref(S, d), d->ty->uq, RCC_gen(S, c));
+            else S->f->slot[d->slot].esc = 77;
+            return;
+        }
+        if (n->op != RCC_N_MEMBER && n->op != RCC_N_XDESIG) for (p = n->b; p; p = p->next) RCC_xoutervars(S, p);
+        RCC_xoutervars(S, n->c);
+    }
+}
+
+/* The value of n, the call of an immediate function. Where the call may itself
+   be part of a constant expression, it is left for later. */
+static RCC_Node *RCC_ximmediate(RCC_State *S, RCC_Node *n, uint32_t loc) {
+    RCC_Func *g = S->f;
+    RCC_Decl *d = S->curfn;
+    RCC_Type *t = n->ty;
+    RCC_Node *r, *orig = n;
+    int i, vc = RCC_xvc(n), ok;
+    char *b;
+    RCC_CRel *rel;
+    if (!g || S->x->c.uneval || S->x->fn.inceval || S->x->c.imm || !d || RCC_xisdep(n)) return n;
+    RCC_xpushfn(S);
+    RCC_xevalfn(S);
+    for (i = S->f->nslot; i < g->nslot; i++) RCC_newslot(S, g->slot[i].size, g->slot[i].align);
+    RCC_xoutervars(S, n);
+    if (vc) t = RCC_xref(S, t, vc);
+    else if (t->kind == RCC_VOID) n = RCC_node(S, RCC_N_COMMA, t = RCC_INT_T(S), n, RCC_num(S, RCC_INT_T(S), 0));
+    ok = RCC_xconstbytes(S, n, t, &b, &rel);
+    RCC_xdropfn(S);
+    RCC_xpopfn(S);
+    if (!ok && (d->cexpr || (d->prim && d->prim->cexpr))) return orig; /* the caller may be evaluated, too */
+    if (!ok) RCC_error(S, loc, "the call of a consteval function is not constant%s%s", S->x->why ? ": " : "", S->x->why ? S->x->why : "");
+    if (!vc && RCC_xisclass(t) && !rel) {
+        int64_t k, z = RCC_sizeof(S, t);
+        for (k = 0; k < z && (!b || !b[k]); k++) {}
+        if (k == z) return RCC_node(S, RCC_N_XZERO, t->uq, NULL, NULL);
+    }
+    d = RCC_xnewdecl(S, RCC_D_VAR, RCC_intern(S, RCC_fmt(S, "_ZGR.%d", ++S->x->nstatic)), RCC_xqual(S, t, RCC_CONST));
+    d->sc = S->x->abi;
+    d->linkc = d->is_static = d->defined = d->cexpr = 1;
+    d->cstate = 2;
+    d->cbuf = b;
+    d->crel = rel;
+    r = RCC_xconstnode(S, d);
+    if (!r) r = RCC_xprval(S, RCC_xvarnode(S, d, loc), t->uq);
+    if (orig->ty->kind == RCC_VOID) r = RCC_node(S, RCC_N_CAST, orig->ty, r, NULL);
+    r->loc = loc;
+    return r;
+}
+
+/* The object that stands for all template arguments of type t with these bytes. */
+static RCC_Decl *RCC_xparamobj(RCC_State *S, RCC_Type *t, char *b, RCC_CRel *rel) {
+    RCC_Decl *d;
+    RCC_Targ g;
+    size_t n = (size_t)RCC_sizeof(S, t);
+    t = RCC_xqual(S, t, RCC_CONST);
+    for (d = S->x->pobjs; d; d = d->alt) {
+        const RCC_CRel *p = d->crel, *q = rel;
+        if (d->ty != t || memcmp(d->cbuf, b, n)) continue;
+        for (; p && q && p->off == q->off && p->add == q->add && p->d == q->d && p->link == q->link; p = p->next, q = q->next) {}
+        if (!p && !q) return d;
+    }
+    d = RCC_xnewdecl(S, RCC_D_VAR, NULL, t);
+    d->sc = S->x->abi;
+    d->linkc = d->defined = d->cexpr = d->inlvar = 1;
+    d->cstate = 2;
+    d->cbuf = b;
+    d->crel = rel;
+    d->alt = S->x->pobjs;
+    S->x->pobjs = d;
+    memset(&g, 0, sizeof g);
+    g.k = RCC_A_ADDR;
+    g.ty = t->uq;
+    g.d = d;
+    d->name = RCC_intern(S, RCC_xmangleobj(S, &g));
+    return d;
 }
 
 /* Is n a constant, of type t if that is given? Then *g is its value. */
@@ -508,7 +713,8 @@ static int RCC_xconstant(RCC_State *S, RCC_Node *n, RCC_Type *t, RCC_Targ *g) {
         return ok;
     }
     memset(g, 0, sizeof *g);
-    n = RCC_xrval(S, n);
+    if (t && RCC_xhasauto(t)) t = NULL;
+    if (!t || !RCC_xisclass(t)) n = RCC_xrval(S, n);
     if (t && n->ty != t && !t->ref && !(RCC_xisclass(n->ty) && t == RCC_xuq(S, n->ty))) n = RCC_xconvert(S, n, RCC_xuq(S, t), 0, "constant");
     if (!t) t = RCC_xisclass(n->ty) || n->ty->ref ? n->ty : n->ty->uq;
     if (t->dep) RCC_error(S, n->loc, "a constant depends on a template parameter");
@@ -527,6 +733,7 @@ static int RCC_xconstant(RCC_State *S, RCC_Node *n, RCC_Type *t, RCC_Targ *g) {
         if (w[arm] & 1 && w[0] / 8 < c->nvf) g->d = c->vf[w[0] / 8].d;
         return 1;
     }
+    if (RCC_xobjarg(t)) { g->k = RCC_A_ADDR; g->ty = t->uq; g->d = RCC_xparamobj(S, t, b, r); return 1; }
     if (r) {
         g->k = RCC_A_ADDR;
         g->d = r->d;
@@ -541,7 +748,10 @@ static int RCC_xconstant(RCC_State *S, RCC_Node *n, RCC_Type *t, RCC_Targ *g) {
 }
 
 /* Parses a constant expression of integer type. */
-static RCC_Node *RCC_xassigncond(RCC_State *S) { return RCC_xassign(S); }
+static RCC_Node *RCC_xassigncond(RCC_State *S) { /* a constant expression does not assign */
+    RCC_Node *n = RCC_xbinexpr(S, 0);
+    return S->tok.k == '?' ? RCC_xcondexpr(S, n) : n;
+}
 
 static int64_t RCC_xconstexpr(RCC_State *S) {
     RCC_Targ g;
@@ -581,7 +791,7 @@ static RCC_Node *RCC_xconstnode(RCC_State *S, RCC_Decl *d) {
     }
     if (RCC_isflo(t)) {
         long double l = 0; float f; double e;
-        if (sz == 4) { memcpy(&f, d->cbuf, 4); l = f; } else if (sz == 8) { memcpy(&e, d->cbuf, 8); l = e; } else memcpy(&l, d->cbuf, sizeof l < 10 ? sizeof l : 10);
+        if (sz == 4) { memcpy(&f, d->cbuf, 4); l = f; } else if (sz == 8) { memcpy(&e, d->cbuf, 8); l = e; } else l = RCC_xldvalue(S, (const uint8_t *)d->cbuf);
         return RCC_flt(S, t->uq, l);
     }
     memcpy(&v, d->cbuf, (size_t)sz);

@@ -87,7 +87,7 @@ static void test(const char *file) {
     directive("flags: ", extra, sizeof extra);
     neg = directive("/* error: ", want, sizeof want);
     if (neg || directive("/* warning: ", want, sizeof want)) {
-        snprintf(cmd, sizeof cmd, "%s %s -c %s -o %s/test.o > %s/test.log 2>&1", rcc, flags, file, tmp, tmp);
+        snprintf(cmd, sizeof cmd, "%s %s %s -c %s -o %s/test.o > %s/test.log 2>&1", rcc, flags, extra, file, tmp, tmp);
         rc = run();
         snprintf(cmd, sizeof cmd, "%s/test.log", tmp);
         slurp(cmd);

@@ -10,9 +10,14 @@ static void RCC_block(RCC_State *S, RCC_Node **last);
 static void RCC_stmt(RCC_State *S, RCC_Node **last);
 static int RCC_localdecl(RCC_State *S);
 static void RCC_vmeval(RCC_State *S, RCC_Type *t);
-static RCC_Node *RCC_compound(RCC_State *S, RCC_Type *t);
+static RCC_Node *RCC_compound(RCC_State *S, RCC_Type *t, const RCC_Decl *a);
+static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a);
+static RCC_Type *RCC_declarator(RCC_State *S, RCC_Type *t, RCC_Sym **name, RCC_Decl *attr);
 static int RCC_newsym(RCC_State *S, const char *name, int sec, uint64_t val, uint64_t size, int bind, int type);
 static void RCC_addrel(RCC_State *S, int sec, uint64_t off, int type, int sym, int64_t add);
+
+/* Added to a complaint about the unknown name y. */
+static const char *RCC_notdec(const RCC_Sym *y) { return strncmp(y->name, "_Decimal", 8) ? "" : ": decimal floating point is not supported"; }
 
 /* ---- tokens ---- */
 
@@ -160,6 +165,11 @@ static RCC_Node *RCC_slotnode(RCC_State *S, RCC_Type *ty, int slot) {
 }
 
 static int64_t RCC_wrap(RCC_State *S, const RCC_Type *t, int64_t v) {
+    if (t->bits) {
+        int w = 64 - t->bits;
+        v = (int64_t)((uint64_t)v << w);
+        return RCC_isunsigned(S, t) ? (int64_t)((uint64_t)v >> w) : v >> w;
+    }
     switch (RCC_memty(S, t)) {
     case RCC_I8: return (int8_t)v;
     case RCC_U8: return t->kind == RCC_BOOL ? v != 0 : (uint8_t)v;
@@ -170,10 +180,20 @@ static int64_t RCC_wrap(RCC_State *S, const RCC_Type *t, int64_t v) {
     }
 }
 
+static RCC_Node *RCC_ccast(RCC_State *S, RCC_Node *n, RCC_Type *t);
+static RCC_Node *RCC_cbinary(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, uint32_t loc);
+static RCC_Node *RCC_casgop(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, int post, uint32_t loc);
+static RCC_Node *RCC_cunary(RCC_State *S, int k, RCC_Node *n);
+static RCC_Node *RCC_cpart(RCC_State *S, RCC_Node *n, int im);
+static RCC_Node *RCC_cnode(RCC_State *S, RCC_Node *re, RCC_Node *im);
+static RCC_Type *RCC_cplxof(RCC_State *S, RCC_Type *base);
+static int RCC_isnumber(const RCC_Type *t);
+
 /* Converts without checking that the conversion is allowed. */
 static RCC_Node *RCC_cast(RCC_State *S, RCC_Node *n, RCC_Type *t) {
     RCC_Node *r;
-    if (n->ty->kind == t->kind && t->kind != RCC_VOID && t->kind < RCC_PTR) {
+    if ((t->cplx || n->ty->cplx) && t->kind != RCC_VOID) return RCC_ccast(S, n, t);
+    if (n->ty->kind == t->kind && n->ty->bits == t->bits && t->kind != RCC_VOID && t->kind < RCC_PTR) {
         if (n->ty == t) return n;
         if (n->op == RCC_N_CONST) { n->ty = t; return n; }
     }
@@ -201,6 +221,33 @@ static RCC_Node *RCC_addrof(RCC_State *S, RCC_Node *n) {
     return RCC_node(S, RCC_N_ADDR, RCC_ptrto(S, n->ty), n, NULL);
 }
 
+/* Folds a member of a constexpr structure. */
+static RCC_Node *RCC_cexprmember(RCC_State *S, RCC_Node *n) {
+    int64_t off = 0, v;
+    RCC_Node *r = n;
+    RCC_Decl *d;
+    const RCC_LSym *y;
+    const char *p;
+    int z;
+    for (; r->op == RCC_N_MEMBER; r = r->a) off += r->b->u.i;
+    if (r->op != RCC_N_VAR || !((d = r->u.d)->forced & 8) || !d->link || !RCC_isscalar(n->ty) || n->ty->kind == RCC_LDOUBLE) return n;
+    y = &S->lsym[d->link - 1];
+    if (y->sec <= 0 || S->sec[y->sec].flags & RCC_S_BSS) return n;
+    p = S->sec[y->sec].d.p + y->val + off;
+    z = (int)RCC_sizeof(S, n->ty);
+    if (n->ty->kind == RCC_FLOAT) { float f; memcpy(&f, p, 4); return RCC_flt(S, n->ty->uq, f); }
+    if (n->ty->kind == RCC_DOUBLE) { double f; memcpy(&f, p, 8); return RCC_flt(S, n->ty->uq, f); }
+    v = (int64_t)RCC_rd(p, z);
+    if (n->u.fld->bitw >= 0) {
+        int w = 64 - n->u.fld->bitw;
+        v = (int64_t)((uint64_t)v >> n->u.fld->bitpos << w);
+        v = RCC_isunsigned(S, n->ty) ? (int64_t)((uint64_t)v >> w) : v >> w;
+    }
+    r = RCC_num(S, n->ty->uq, RCC_wrap(S, n->ty, v));
+    r->loc = n->loc;
+    return r;
+}
+
 /* Arrays and functions become pointers when used as values. */
 static RCC_Node *RCC_decay(RCC_State *S, RCC_Node *n) {
     if (n->ty->kind == RCC_ARRAY) {
@@ -209,7 +256,13 @@ static RCC_Node *RCC_decay(RCC_State *S, RCC_Node *n) {
         return r;
     }
     if (n->ty->kind == RCC_FUNC) return RCC_addrof(S, n);
-    return n;
+    if (n->op == RCC_N_VAR && n->u.d->cval) {
+        RCC_Node *r = RCC_node(S, RCC_N_CONST, n->ty, NULL, NULL);
+        *r = *n->u.d->cval;
+        r->loc = n->loc;
+        return r;
+    }
+    return n->op == RCC_N_MEMBER ? RCC_cexprmember(S, n) : n;
 }
 
 /* The type a bit-field promotes to, or NULL if it is too wide for that. The
@@ -218,20 +271,39 @@ static RCC_Type *RCC_bfpromo(RCC_State *S, const RCC_Node *n) {
     int w;
     while (n->op == RCC_N_COMMA || n->op == RCC_N_ASSIGN || n->op == RCC_N_ASGOP || n->op == RCC_N_POSTOP) n = n->op == RCC_N_COMMA ? n->b : n->a;
     w = n->op == RCC_N_MEMBER ? n->u.fld->bitw : -1;
-    if (w < 0 || w > 32) return NULL;
+    if (w < 0 || w > 32 || n->ty->bits) return NULL;
     return &S->types[w == 32 && RCC_isunsigned(S, n->ty) ? RCC_UINT : RCC_INT];
+}
+
+/* A value whose truth is asked for. */
+static RCC_Node *RCC_truth(RCC_State *S, RCC_Node *n, uint32_t loc) {
+    n = RCC_decay(S, n);
+    if (n->ty->cplx) n = RCC_cast(S, n, &S->types[RCC_BOOL]);
+    if (!RCC_isscalar(n->ty)) RCC_error(S, loc, "condition is not a scalar");
+    return n;
 }
 
 static RCC_Node *RCC_promote(RCC_State *S, RCC_Node *n) {
     RCC_Type *t = RCC_bfpromo(S, n);
     if (t) return RCC_cast(S, n, t);
-    if (n->ty->kind >= RCC_BOOL && n->ty->kind < RCC_INT) return RCC_cast(S, n, &S->types[RCC_INT]);
+    if (n->ty->kind >= RCC_BOOL && n->ty->kind < RCC_INT && !n->ty->bits) return RCC_cast(S, n, &S->types[RCC_INT]);
     return n;
 }
 
 static RCC_Type *RCC_common(RCC_State *S, const RCC_Type *a, const RCC_Type *b) {
     int x = a->kind, y = b->kind, k;
     if (RCC_isflo(a) || RCC_isflo(b)) return &S->types[x > y ? x : y];
+    if (a->bits || b->bits) {
+        if (!a->bits && x < RCC_INT) return RCC_common(S, &S->types[RCC_INT], b);
+        if (!b->bits && y < RCC_INT) return RCC_common(S, a, &S->types[RCC_INT]);
+    }
+    if (a->bits || b->bits) { /* the wider one; of equal ones, the ordinary one, and unsigned if either is */
+        int p = a->bits ? a->bits : (int)RCC_sizeof(S, a) * 8, q = b->bits ? b->bits : (int)RCC_sizeof(S, b) * 8, u = RCC_isunsigned(S, a) || RCC_isunsigned(S, b);
+        if (p != q) return p > q ? a->uq : b->uq;
+        if (!a->bits) return &S->types[x - RCC_isunsigned(S, a) + u];
+        if (!b->bits) return &S->types[y - RCC_isunsigned(S, b) + u];
+        return RCC_isunsigned(S, a) ? a->uq : b->uq;
+    }
     if (x < RCC_INT) x = RCC_INT;
     if (y < RCC_INT) y = RCC_INT;
     k = x > y ? x : y;
@@ -270,6 +342,7 @@ static RCC_Node *RCC_arith(RCC_State *S, int op, RCC_Type *t, RCC_Node *a, RCC_N
         }
         if (ok) return RCC_flt(S, t, x);
     }
+    if (rt->bits) return RCC_node(S, RCC_N_CAST, rt, RCC_node(S, op, RCC_bitbase(S, rt), a, b), NULL);
     return RCC_node(S, op, rt, a, b);
 }
 
@@ -309,7 +382,8 @@ static RCC_Node *RCC_binary(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, uint3
     b = RCC_decay(S, b);
     if (k == RCC_T_LAND || k == RCC_T_LOR) {
         RCC_Node *n;
-        if (!RCC_isscalar(a->ty) || !RCC_isscalar(b->ty)) goto bad;
+        a = RCC_truth(S, a, loc);
+        b = RCC_truth(S, b, loc);
         if (a->op == RCC_N_CONST) {
             if ((k == RCC_T_LAND) == !a->u.i) return RCC_num(S, ti, k == RCC_T_LOR);
             if (b->op == RCC_N_CONST) return RCC_num(S, ti, b->u.i != 0);
@@ -317,6 +391,7 @@ static RCC_Node *RCC_binary(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, uint3
         n = RCC_node(S, k == RCC_T_LAND ? RCC_N_LAND : RCC_N_LOR, ti, a, b);
         return n;
     }
+    if (a->ty->cplx || b->ty->cplx) return RCC_cbinary(S, k, a, b, loc);
     if (k == RCC_T_SHL || k == RCC_T_SHR) {
         if (!RCC_isint(a->ty) || !RCC_isint(b->ty)) goto bad;
         a = RCC_promote(S, a);
@@ -385,10 +460,16 @@ static RCC_Node *RCC_coerce(RCC_State *S, RCC_Node *n, RCC_Type *t, const char *
     RCC_Type *f;
     n = RCC_decay(S, n);
     f = n->ty;
+    if (t->cplx || f->cplx) {
+        if (!RCC_isnumber(t) || !RCC_isnumber(f)) RCC_error(S, n->loc, "incompatible types in %s", what);
+        return RCC_cast(S, n, t->uq);
+    }
     if (RCC_isrec(t) || RCC_isrec(f)) {
         if (!RCC_same(t, f, 0)) RCC_error(S, n->loc, "incompatible types in %s", what);
         return n;
     }
+    if ((t->kind == RCC_PTR && t->isenum) ? !((f->kind == RCC_PTR && f->isenum) || (n->op == RCC_N_CONST && !n->u.i)) : f->kind == RCC_PTR && f->isenum && t->kind != RCC_PTR && t->kind != RCC_BOOL)
+        RCC_error(S, n->loc, "incompatible types in %s", what);
     if (f->kind == RCC_VOID || t->kind == RCC_VOID || t->kind == RCC_ARRAY) RCC_error(S, n->loc, "invalid use of void or array in %s", what);
     if (t->kind == RCC_PTR && f->kind == RCC_PTR) {
         RCC_Type *a = t->base, *b = f->base;
@@ -406,12 +487,15 @@ static RCC_Node *RCC_coerce(RCC_State *S, RCC_Node *n, RCC_Type *t, const char *
 
 /* ---- initializer-independent helpers ---- */
 
-static int64_t RCC_constexpr(RCC_State *S) {
-    RCC_Node *n;
-    RCC_EXT_CONST(S)
-    n = RCC_cond(S);
+static RCC_Node *RCC_constnode(RCC_State *S) {
+    RCC_Node *n = RCC_decay(S, RCC_cond(S));
     if (n->op != RCC_N_CONST || !(RCC_isint(n->ty) || n->ty->kind == RCC_PTR)) RCC_error(S, n->loc, "expected an integer constant expression");
-    return n->u.i;
+    return n;
+}
+
+static int64_t RCC_constexpr(RCC_State *S) {
+    RCC_EXT_CONST(S)
+    return RCC_constnode(S)->u.i;
 }
 
 /* Runs code generation in blocks that are detached from the current position
@@ -456,7 +540,7 @@ static char *RCC_strlit(RCC_State *S, RCC_Type **elem, int64_t *len) {
             cap *= 2;
         }
         i = RCC_litprefix(&S->tok);
-        if (i && i != '8') kind = i;
+        if (i && (i != '8' || (S->std >= 2023 && !kind && !RCC_CXX(S)))) kind = i;
         p[n++] = S->tok;
         RCC_next(S);
     }
@@ -464,6 +548,7 @@ static char *RCC_strlit(RCC_State *S, RCC_Type **elem, int64_t *len) {
     if (kind == 'L') *elem = S->t_wchar;
     if (kind == 'u') *elem = &S->types[RCC_USHORT];
     if (kind == 'U') *elem = &S->types[RCC_UINT];
+    if (kind == '8') { *elem = &S->types[RCC_UCHAR]; kind = 0; }
     w = (int)RCC_sizeof(S, *elem);
     for (i = 0; i < n; i++) {
         const char *s = p[i].u.s + 1, *e = p[i].u.s + p[i].len - 1;
@@ -485,12 +570,7 @@ static char *RCC_strlit(RCC_State *S, RCC_Type **elem, int64_t *len) {
                 RCC_putint(S, &b, c, w);
             } else if (raw || c < 128) {
                 RCC_putint(S, &b, c, 1);
-            } else { /* \u escape: UTF-8 */
-                if (c < 0x800) RCC_putint(S, &b, 0xc0 | c >> 6, 1);
-                else if (c < 0x10000) { RCC_putint(S, &b, 0xe0 | c >> 12, 1); RCC_putint(S, &b, 0x80 | (c >> 6 & 63), 1); }
-                else { RCC_putint(S, &b, 0xf0 | c >> 18, 1); RCC_putint(S, &b, 0x80 | (c >> 12 & 63), 1); RCC_putint(S, &b, 0x80 | (c >> 6 & 63), 1); }
-                RCC_putint(S, &b, 0x80 | (c & 63), 1);
-            }
+            } else RCC_pututf8(S, &b, c); /* \u escape */
         }
     }
     RCC_putint(S, &b, 0, w);
@@ -524,8 +604,25 @@ static RCC_Node *RCC_number(RCC_State *S) {
     uint64_t v;
     int suf, dec, k;
     char b[128], *e;
+    for (k = t->len; k > 1 && (t->u.s[k - 1] | 32) >= 'f'; k--) /* GNU: 1.0i, 2if, 3Li */
+        if (((t->u.s[k - 1] | 32) == 'i' && (k == t->len || t->u.s[k] != '6')) || (t->u.s[k - 1] | 32) == 'j') {
+            RCC_Tok save = *t;
+            RCC_Node *n;
+            memcpy(b, t->u.s, (size_t)(k = t->len < 120 ? t->len : 120));
+            for (dec = suf = 0; dec < k; dec++) if ((b[dec] | 32) != 'i' && (b[dec] | 32) != 'j') b[suf++] = b[dec];
+            t->u.s = b;
+            t->len = suf;
+            n = RCC_number(S);
+            *t = save;
+            return RCC_cnode(S, RCC_cast(S, RCC_num(S, &S->types[RCC_INT], 0), n->ty), n);
+        }
     if (RCC_intconst(S, t, &v, &suf, &dec)) {
         int u = suf & 1, l = suf >> 1;
+        if (suf & 8) { /* the narrowest that holds the value */
+            for (k = 1; k < 64 && v >> k; k++) {}
+            if (!u && k == 64 && v >> 63) RCC_error(S, t->loc, "no _BitInt can hold this number");
+            return RCC_num(S, RCC_bitint(S, u ? k : k + 1, u, t->loc), (int64_t)v);
+        }
         /* the first type in the list that can hold the value */
         k = l >= 2 ? RCC_LLONG : l ? RCC_LONG : RCC_INT;
         for (;; k += 2) {
@@ -537,6 +634,7 @@ static RCC_Node *RCC_number(RCC_State *S) {
         return RCC_num(S, &S->types[k], (int64_t)v);
     }
     if (t->len > 120) RCC_error(S, t->loc, "number too long");
+    if (t->len > 1 && (t->u.s[1] | 32) == 'x') RCC_since(S, t->loc, 1999, 2017, 1, "a hexadecimal floating constant");
     memcpy(b, t->u.s, (size_t)t->len);
     b[t->len] = 0;
     k = b[t->len - 1] | 32;
@@ -556,8 +654,8 @@ static RCC_Node *RCC_number(RCC_State *S) {
 enum {
     RCC_B_NONE, RCC_B_va_start, RCC_B_va_end, RCC_B_va_arg, RCC_B_va_copy, RCC_B_offsetof, RCC_B_expect, RCC_B_constant_p,
     RCC_B_alloca, RCC_B_unreachable, RCC_B_trap, RCC_B_types_compatible_p, RCC_B_choose_expr,
-    RCC_B_frame_address, RCC_B_return_address, RCC_B_prefetch, RCC_B_object_size, RCC_B_sync,
-    RCC_B_inf, RCC_B_inff, RCC_B_infl, RCC_B_nan, RCC_B_nanf, RCC_B_nanl,
+    RCC_B_frame_address, RCC_B_return_address, RCC_B_prefetch, RCC_B_object_size, RCC_B_atomic,
+    RCC_B_inf, RCC_B_inff, RCC_B_infl, RCC_B_nan, RCC_B_nanf, RCC_B_nanl, RCC_B_real, RCC_B_imag, RCC_B_complex,
     /* from here on: evaluated by RCC_genbuiltin */
     RCC_B_bswap16, RCC_B_bswap32, RCC_B_bswap64, RCC_B_clz, RCC_B_clzll, RCC_B_ctz, RCC_B_ctzll,
     RCC_B_add_overflow, RCC_B_sub_overflow, RCC_B_mul_overflow,
@@ -565,7 +663,7 @@ enum {
 };
 
 static const struct { const char *name; int id; } RCC_builtins[] = {
-    {"va_start", RCC_B_va_start}, {"va_end", RCC_B_va_end}, {"va_arg", RCC_B_va_arg}, {"va_copy", RCC_B_va_copy},
+    {"complex", RCC_B_complex}, {"va_start", RCC_B_va_start}, {"va_end", RCC_B_va_end}, {"va_arg", RCC_B_va_arg}, {"va_copy", RCC_B_va_copy},
     {"offsetof", RCC_B_offsetof}, {"expect", RCC_B_expect}, {"constant_p", RCC_B_constant_p}, {"alloca", RCC_B_alloca},
     {"unreachable", RCC_B_unreachable}, {"trap", RCC_B_trap}, {"types_compatible_p", RCC_B_types_compatible_p},
     {"choose_expr", RCC_B_choose_expr}, {"frame_address", RCC_B_frame_address}, {"return_address", RCC_B_return_address},
@@ -582,11 +680,14 @@ static const struct { const char *name; int id; } RCC_builtins[] = {
     {"sqrt", RCC_B_sqrt}, {"sqrtf", RCC_B_sqrt}, {"sqrtl", RCC_B_sqrt}};
 
 /* Library functions that __builtin_X may name without a declaration of X.
-   Signature letters: result first; p pointer, z size_t, i int, v void, d double. */
+   Signature letters: result first; p pointer, z size_t, i int, l long, L long long, v void, d double. */
 static const char *const RCC_libfns[] = {
     "memcpy\0pppz", "memmove\0pppz", "memset\0ppiz", "memcmp\0ippz", "memchr\0ppiz", "strlen\0zp", "strcmp\0ipp", "strncmp\0ippz",
     "strcpy\0ppp", "strncpy\0pppz", "strcat\0ppp", "strchr\0ppi", "strrchr\0ppi", "strstr\0ppp", "strpbrk\0ppp", "index\0ppi", "rindex\0ppi", "abort\0v", "exit\0vi", "malloc\0pz", "free\0vp", "calloc\0pzz",
-    "realloc\0ppz", "printf\0ip.", "sprintf\0ipp.", "snprintf\0ipzp.", "alloca\0pz", "puts\0ip", "putchar\0ii", "floor\0dd", "ceil\0dd", "pow\0ddd", "sin\0dd", "cos\0dd", "exp\0dd", "log\0dd", "copysign\0ddd"};
+    "realloc\0ppz", "printf\0ip.", "sprintf\0ipp.", "snprintf\0ipzp.", "alloca\0pz", "puts\0ip", "putchar\0ii", "floor\0dd", "ceil\0dd", "pow\0ddd", "sin\0dd", "cos\0dd", "exp\0dd", "log\0dd", "copysign\0ddd",
+    "acos\0dd", "asin\0dd", "atan\0dd", "cosh\0dd", "sinh\0dd", "tanh\0dd", "tan\0dd", "acosh\0dd", "asinh\0dd", "atanh\0dd", "exp2\0dd", "expm1\0dd", "log10\0dd", "log1p\0dd", "log2\0dd", "logb\0dd",
+    "cbrt\0dd", "erf\0dd", "erfc\0dd", "tgamma\0dd", "lgamma\0dd", "rint\0dd", "nearbyint\0dd", "round\0dd", "trunc\0dd", "atan2\0ddd", "fmod\0ddd", "hypot\0ddd", "remainder\0ddd", "nextafter\0ddd",
+    "fdim\0ddd", "fmax\0ddd", "fmin\0ddd", "fma\0dddd", "frexp\0ddp", "modf\0ddp", "remquo\0dddp", "ldexp\0ddi", "scalbn\0ddi", "scalbln\0ddl", "ilogb\0id", "lrint\0ld", "lround\0ld", "llrint\0Ld", "llround\0Ld"};
 
 static int RCC_find_builtin(const RCC_Sym *y) {
     size_t i;
@@ -596,26 +697,46 @@ static int RCC_find_builtin(const RCC_Sym *y) {
             if (!strcmp(n + 10, RCC_builtins[i].name)) return RCC_builtins[i].id;
     } else if (!strcmp(n, "alloca")) {
         return RCC_B_alloca;
-    } else if (!strcmp(n, "__sync_synchronize")) {
-        return RCC_B_sync;
+    } else if (!strcmp(n, "__real__") || !strcmp(n, "__real")) {
+        return RCC_B_real;
+    } else if (!strcmp(n, "__imag__") || !strcmp(n, "__imag")) {
+        return RCC_B_imag;
+    } else if (!strncmp(n, "__atomic_", 9) || !strncmp(n, "__sync_", 7)) {
+        return RCC_B_atomic;
     }
     return 0;
 }
 
+/* The signature of the function, or NULL. *fl: what d stands for, in the versions for float and long double. */
+static const char *RCC_libsig(const char *name, int *fl) {
+    size_t i, n;
+    for (i = 0; i < sizeof RCC_libfns / sizeof *RCC_libfns; i++) {
+        const char *s = RCC_libfns[i];
+        n = strlen(s);
+        if (strncmp(s, name, n)) continue;
+        s += n + 1;
+        *fl = name[n] == 'f' ? RCC_FLOAT : name[n] == 'l' ? RCC_LDOUBLE : RCC_DOUBLE;
+        if (!name[n] || (!name[n + 1] && *fl != RCC_DOUBLE && strchr(s, 'd'))) return s;
+    }
+    return NULL;
+}
+
+static RCC_Type *RCC_sigtype(RCC_State *S, int c, int fl) {
+    return c == 'p' ? S->t_voidp : c == 'z' ? S->t_size : &S->types[c == 'i' ? RCC_INT : c == 'd' ? fl : c == 'l' ? RCC_LONG : c == 'L' ? RCC_LLONG : RCC_VOID];
+}
+
 static RCC_Decl *RCC_libdecl(RCC_State *S, RCC_Sym *y) {
-    size_t i;
     RCC_Decl *d;
     const char *s;
+    int fl;
     if (y->decl) return y->decl;
-    for (i = 0; i < sizeof RCC_libfns / sizeof *RCC_libfns; i++) {
-        if (strcmp(RCC_libfns[i], y->name)) continue;
-        s = RCC_libfns[i] + y->len + 1;
+    if ((s = RCC_libsig(y->name, &fl)) != NULL) {
         {
             RCC_Type *t = RCC_newtype(S, RCC_FUNC, NULL);
             RCC_Field **pf = &t->params;
             int j;
             for (j = 0; s[j]; j++) {
-                RCC_Type *p = s[j] == 'p' ? S->t_voidp : s[j] == 'z' ? S->t_size : &S->types[s[j] == 'i' ? RCC_INT : s[j] == 'd' ? RCC_DOUBLE : RCC_VOID];
+                RCC_Type *p = RCC_sigtype(S, s[j], fl);
                 if (s[j] == '.') { t->variadic = 1; break; }
                 if (!j) { t->base = p; continue; }
                 *pf = RCC_alloc(S, &S->perm, sizeof **pf);
@@ -721,6 +842,13 @@ static RCC_Node *RCC_builtin(RCC_State *S, int id, uint32_t loc) {
     case RCC_B_alloca:
         n = RCC_node(S, RCC_N_ALLOCA, S->t_voidp, RCC_cast(S, RCC_assign(S), &S->types[RCC_ULLONG]), NULL);
         break;
+    case RCC_B_complex:
+        a = RCC_assign(S);
+        RCC_expect(S, ',');
+        b = RCC_assign(S);
+        t = RCC_common(S, a->ty, b->ty);
+        n = RCC_cnode(S, RCC_cast(S, a, t), RCC_cast(S, b, t));
+        break;
     case RCC_B_types_compatible_p:
         t = RCC_typename(S);
         RCC_expect(S, ',');
@@ -751,7 +879,7 @@ static RCC_Node *RCC_builtin(RCC_State *S, int id, uint32_t loc) {
         n = RCC_flt(S, &S->types[id == RCC_B_nan ? RCC_DOUBLE : id == RCC_B_nanf ? RCC_FLOAT : RCC_LDOUBLE], -(zero / zero));
         break;
     }
-    case RCC_B_unreachable: case RCC_B_trap: case RCC_B_sync:
+    case RCC_B_unreachable: case RCC_B_trap:
         n = RCC_bnode(S, id, NULL);
         n->ty = &S->types[RCC_VOID];
         break;
@@ -854,7 +982,6 @@ static int RCC_genbuiltin(RCC_State *S, RCC_Node *n) {
         S->cur = 0;
         return 0;
     }
-    case RCC_B_sync: RCC_op(S, RCC_FENCE, 0, 0, 0, 0); return 0;
     case RCC_B_frame_address: return RCC_vaframe(S, 2);
     case RCC_B_return_address: return RCC_load(S, RCC_I64, RCC_vaframe(S, 2), 8, 0);
     case RCC_B_bswap16:
@@ -972,17 +1099,34 @@ static RCC_Node *RCC_checklval(RCC_State *S, RCC_Node *n, uint32_t loc) {
     return n;
 }
 
+static RCC_Node *RCC_atomicfn(RCC_State *S, const char *n, RCC_Node **a, int k, uint32_t loc);
+static int RCC_isconst(const RCC_Node *n);
+static RCC_Node *RCC_then(RCC_State *S, RCC_Node *a, RCC_Node *b);
+static RCC_Node *RCC_totemp(RCC_State *S, RCC_Node *pre, RCC_Node **n);
+
 /* a op= b, and with post the postfix operators. */
 static RCC_Node *RCC_asgop(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, int post, uint32_t loc) {
-    RCC_Node *t, *n;
+    RCC_Node *t, *n, *pre = NULL;
     RCC_checklval(S, a, loc);
+    if (a->ty->quals & RCC_ATOMIC) {
+        RCC_Type *u = a->ty->uq;
+        b = RCC_decay(S, b);
+        if ((k == '+' || k == '-') && RCC_isint(b->ty) && (u->kind == RCC_PTR ? RCC_complete(u->base) : RCC_isint(u) && u->kind != RCC_BOOL && !u->bits)) {
+            RCC_Node *v[8];
+            v[0] = RCC_addrof(S, a);
+            v[1] = b;
+            v[2] = RCC_num(S, &S->types[RCC_INT], 5);
+            return RCC_atomicfn(S, k == '+' ? post ? "__atomic_fetch_add" : "__atomic_add_fetch" : post ? "__atomic_fetch_sub" : "__atomic_sub_fetch", v, 3, loc);
+        }
+        if (!RCC_isconst(b)) pre = RCC_totemp(S, NULL, &b); /* it may run several times */
+    } else if (a->ty->cplx || b->ty->cplx) return RCC_casgop(S, k, a, b, post, loc);
     t = RCC_node(S, RCC_N_TMP, a->ty->uq, NULL, NULL);
     n = t;
     if (RCC_bfpromo(S, a)) n = RCC_node(S, RCC_N_CAST, RCC_bfpromo(S, a), t, NULL);
     n = RCC_node(S, post ? RCC_N_POSTOP : RCC_N_ASGOP, a->ty->uq, a, RCC_cast(S, RCC_binary(S, k, n, b, loc), a->ty->uq));
     n->c = t;
     n->loc = loc;
-    return n;
+    return RCC_then(S, pre, n);
 }
 
 static RCC_Node *RCC_generic(RCC_State *S) {
@@ -1019,12 +1163,24 @@ static RCC_Node *RCC_primary(RCC_State *S) {
         return n;
     case RCC_T_CHR:
         len = RCC_charconst(S, &S->tok, &k);
-        n = RCC_num(S, k == 'L' ? S->t_wchar : k == 'u' ? &S->types[RCC_USHORT] : k == 'U' ? &S->types[RCC_UINT] : &S->types[RCC_INT], len);
+        n = RCC_num(S, k == 'L' ? S->t_wchar : k == 'u' ? &S->types[RCC_USHORT] : k == 'U' ? &S->types[RCC_UINT] : k == '8' ? &S->types[RCC_UCHAR] : &S->types[RCC_INT], len);
         RCC_next(S);
         return n;
     case RCC_T_STR:
         s = RCC_strlit(S, &t, &len);
         return RCC_strnode(S, s, t, len);
+    case RCC_K_true: case RCC_K_false:
+        n = RCC_num(S, &S->types[RCC_BOOL], S->tok.k == RCC_K_true);
+        RCC_next(S);
+        return n;
+    case RCC_K_nullptr:
+        if (!S->t_nullptr) {
+            S->t_nullptr = RCC_newtype(S, RCC_PTR, &S->types[RCC_VOID]);
+            S->t_nullptr->isenum = 1;
+        }
+        n = RCC_num(S, S->t_nullptr, 0);
+        RCC_next(S);
+        return n;
     case RCC_K___func__: case RCC_K___FUNCTION__: {
         const char *f = S->curfn ? S->curfn->name->name : "";
         RCC_next(S);
@@ -1065,17 +1221,32 @@ static RCC_Node *RCC_primary(RCC_State *S) {
         d = y->decl;
         RCC_next(S);
         if (!d) {
-            if ((k = RCC_find_builtin(y)) != 0) return RCC_builtin(S, k, loc);
+            if ((k = RCC_find_builtin(y)) == RCC_B_real || k == RCC_B_imag) {
+                n = RCC_decay(S, RCC_unary(S));
+                if (!RCC_isnumber(n->ty)) RCC_error(S, loc, "'%s' of something that is not a number", y->name);
+                return RCC_cpart(S, n, k == RCC_B_imag);
+            }
+            if (k == RCC_B_atomic && S->tok.k == '(') {
+                RCC_Node *v[8];
+                k = 0;
+                for (RCC_next(S); S->tok.k != ')' && k < 8; k++) { v[k] = RCC_decay(S, RCC_assign(S)); if (!RCC_accept(S, ',')) { k++; break; } }
+                RCC_expect(S, ')');
+                return RCC_atomicfn(S, y->name, v, k, loc);
+            }
+            if (k && k != RCC_B_atomic) return RCC_builtin(S, k, loc);
             if (!strncmp(y->name, "__builtin_", 10)) {
                 d = RCC_libdecl(S, RCC_intern(S, y->name + 10));
                 if (!d) RCC_error(S, loc, "unknown builtin '%s'", y->name);
             } else if (S->tok.k == '(') {
+                if (y->later) RCC_error(S, loc, "'%s' needs -std=c%02d or later", y->name, y->later % 100);
+                if (S->std >= 1999 && !S->gnu) RCC_error(S, loc, "'%s' is not declared; calling it anyway needs -std=c89", y->name);
                 RCC_warn(S, loc, "implicit declaration of function '%s'", y->name);
                 t = RCC_newtype(S, RCC_FUNC, &S->types[RCC_INT]);
                 t->oldstyle = 1;
                 y->decl = d = RCC_newdecl(S, RCC_D_FUNC, y, t);
             } else {
-                RCC_error(S, loc, "'%s' undeclared", y->name);
+                if (y->later) RCC_error(S, loc, "'%s' needs -std=c%02d or later", y->name, y->later % 100);
+                RCC_error(S, loc, "'%s' undeclared%s", y->name, RCC_notdec(y));
             }
         }
         if (d->kind == RCC_D_ENUM) { n = RCC_num(S, d->ty, d->val); n->loc = loc; return n; }
@@ -1125,6 +1296,7 @@ static RCC_Node *RCC_unary(RCC_State *S) {
     RCC_Type *t;
     uint32_t loc = S->tok.loc;
     int k = S->tok.k;
+    if (RCC_deep(S)) RCC_error(S, loc, "too deeply nested");
     switch (k) {
     case RCC_T_INC: case RCC_T_DEC:
         RCC_next(S);
@@ -1144,16 +1316,17 @@ static RCC_Node *RCC_unary(RCC_State *S) {
     case '+': case '-': case '~':
         RCC_next(S);
         n = RCC_promote(S, RCC_decay(S, RCC_unary(S)));
+        if (n->ty->cplx) return RCC_cunary(S, k, n);
         if (!RCC_isarith(n->ty) || (k == '~' && !RCC_isint(n->ty))) RCC_error(S, loc, "invalid operand to unary '%c'", k);
         t = n->ty->uq;
         if (k == '+') return n->op == RCC_N_CONST || n->op == RCC_N_FCONST ? n : RCC_node(S, RCC_N_CAST, t, n, NULL);
         if (n->op == RCC_N_CONST) return RCC_num(S, t, RCC_wrap(S, t, k == '-' ? (int64_t)(0 - (uint64_t)n->u.i) : ~n->u.i));
         if (n->op == RCC_N_FCONST) return RCC_flt(S, t, -*n->u.f);
+        if (t->bits) return RCC_node(S, RCC_N_CAST, t, RCC_node(S, k == '~' ? RCC_NOT : RCC_NEG, RCC_bitbase(S, t), n, NULL), NULL);
         return RCC_node(S, k == '~' ? RCC_NOT : RCC_isflo(t) ? RCC_FNEG : RCC_NEG, t, n, NULL);
     case '!':
         RCC_next(S);
-        n = RCC_decay(S, RCC_unary(S));
-        if (!RCC_isscalar(n->ty)) RCC_error(S, loc, "invalid operand to '!'");
+        n = RCC_truth(S, RCC_unary(S), loc);
         if (n->op == RCC_N_CONST) return RCC_num(S, &S->types[RCC_INT], !n->u.i);
         if (n->op == RCC_N_FCONST) return RCC_num(S, &S->types[RCC_INT], *n->u.f == 0);
         return RCC_node(S, RCC_N_LNOT, &S->types[RCC_INT], n, NULL);
@@ -1173,7 +1346,7 @@ static RCC_Node *RCC_unary(RCC_State *S) {
             RCC_next(S);
             t = RCC_typename(S);
             RCC_expect(S, ')');
-            if (S->tok.k == '{') t = RCC_postfix(S, RCC_compound(S, t))->ty;
+            if (S->tok.k == '{') t = RCC_postfix(S, RCC_compound(S, t, NULL))->ty;
             if (t->vla && S->f) {
                 RCC_Region r = RCC_region(S);
                 RCC_vmeval(S, t);
@@ -1191,13 +1364,21 @@ static RCC_Node *RCC_unary(RCC_State *S) {
     case '(':
         RCC_peek(S);
         if (RCC_istype(&S->peek)) {
+            RCC_Decl d;
+            memset(&d, 0, sizeof d);
             RCC_next(S);
-            t = RCC_typename(S);
+            t = RCC_declarator(S, RCC_declspec(S, &d), NULL, NULL);
             RCC_expect(S, ')');
-            if (S->tok.k == '{') return RCC_postfix(S, RCC_compound(S, t));
+            if (d.is_static || d.tls || d.forced & 8) {
+                if (S->tok.k != '{' || (d.tls && !d.is_static)) RCC_error(S, loc, "unexpected storage class");
+                RCC_since(S, loc, 2023, 9998, 1, "a storage class in a compound literal");
+            }
+            if (d.is_extern || d.kind || d.mode || d.forced & 4) RCC_error(S, loc, "invalid type name");
+            if (S->tok.k == '{') return RCC_postfix(S, RCC_compound(S, t, &d));
             n = RCC_decay(S, RCC_unary(S));
             if (t->kind == RCC_VOID) return RCC_node(S, RCC_N_CAST, t, n, NULL);
             if (RCC_isrec(t) && RCC_same(t, n->ty, 0)) return n;
+            if ((t->cplx || n->ty->cplx) && RCC_isnumber(t) && RCC_isnumber(n->ty)) { n = RCC_cast(S, n, t->uq); return RCC_islval(n) ? RCC_node(S, RCC_N_CAST, n->ty, n, NULL) : n; }
             if (!RCC_isscalar(t) || !RCC_isscalar(n->ty) || (t->kind == RCC_PTR && RCC_isflo(n->ty)) || (n->ty->kind == RCC_PTR && RCC_isflo(t)))
                 RCC_error(S, loc, "invalid cast");
             n = RCC_cast(S, n, t->uq);
@@ -1227,6 +1408,7 @@ static RCC_Type *RCC_condtype(RCC_State *S, RCC_Node *a, RCC_Node *b, uint32_t l
     if (x->kind == RCC_VOID || y->kind == RCC_VOID) return &S->types[RCC_VOID];
     if (RCC_isarith(x) && RCC_isarith(y)) return RCC_common(S, x, y);
     if (RCC_isrec(x) && RCC_same(x, y, 0)) return x->uq;
+    if (RCC_isnumber(x) && RCC_isnumber(y)) return RCC_cplxof(S, RCC_common(S, x->cplx ? x->base : x, y->cplx ? y->base : y));
     if (x->kind == RCC_PTR && (RCC_isnull(b) || (RCC_isint(y) && b->op == RCC_N_CONST))) return x->uq;
     if (y->kind == RCC_PTR && (RCC_isnull(a) || (RCC_isint(x) && a->op == RCC_N_CONST))) return y->uq;
     if (x->kind == RCC_PTR && y->kind == RCC_PTR) {
@@ -1244,11 +1426,13 @@ static RCC_Node *RCC_cond(RCC_State *S) {
     RCC_Type *t;
     uint32_t loc = S->tok.loc;
     if (S->tok.k != '?') return c;
+    if (RCC_deep(S)) RCC_error(S, loc, "too deeply nested");
     RCC_next(S);
-    c = RCC_decay(S, c);
-    if (!RCC_isscalar(c->ty)) RCC_error(S, c->loc, "condition is not a scalar");
+    if (S->tok.k != ':') c = RCC_truth(S, c, c->loc);
     n = NULL;
     if (S->tok.k == ':') { /* GNU a ?: b evaluates a once */
+        c = RCC_decay(S, c);
+        if (!RCC_isscalar(c->ty)) RCC_error(S, c->loc, "condition is not a scalar");
         if (c->op != RCC_N_CONST) {
             int s = RCC_newslot(S, 16, 16);
             n = RCC_slotnode(S, c->ty->uq, s);
@@ -1263,7 +1447,7 @@ static RCC_Node *RCC_cond(RCC_State *S) {
     RCC_expect(S, ':');
     b = RCC_decay(S, RCC_cond(S));
     t = RCC_condtype(S, a, b, loc);
-    if (!RCC_isrec(t)) { a = RCC_cast(S, a, t); b = RCC_cast(S, b, t); }
+    if (!RCC_isrec(t) || t->cplx) { a = RCC_cast(S, a, t); b = RCC_cast(S, b, t); }
     if (c->op == RCC_N_CONST) {
         n = c->u.i ? a : b;
         return RCC_islval(n) ? RCC_node(S, RCC_N_CAST, t, n, NULL) : n;

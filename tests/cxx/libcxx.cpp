@@ -1,3 +1,4 @@
+// flags: -std=c++20
 // things libc++'s headers do that libstdc++'s do not
 #include <stdio.h>
 #include <stddef.h>

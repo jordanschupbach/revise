@@ -24,6 +24,7 @@ static void RCC_skipparens(RCC_State *S) {
 }
 
 enum { RCC_A_PACKED = 1, RCC_A_TRANSPARENT = 2 };
+enum { RCC_M_AUTO = 255 }; /* as the mode of a declaration: the type is that of the initializer */
 
 /* One attribute; returns RCC_A_* flags. */
 static int RCC_attr1(RCC_State *S, RCC_Decl *a) {
@@ -95,6 +96,32 @@ static int RCC_attr1(RCC_State *S, RCC_Decl *a) {
     return fl;
 }
 
+/* [[...]] */
+static int RCC_stdattrs(RCC_State *S, RCC_Decl *a) {
+    int fl = 0;
+    RCC_since(S, S->tok.loc, 2023, 1998, 1, "an attribute in '[[ ]]'");
+    RCC_next(S);
+    RCC_next(S);
+    while (S->tok.k != ']') {
+        RCC_Sym *y = S->tok.u.id;
+        if (RCC_accept(S, ',')) continue;
+        if (S->tok.k != RCC_T_ID && S->tok.k < RCC_T_KW) RCC_error(S, S->tok.loc, "invalid attribute");
+        if (RCC_attrname(y, "noreturn") || !strcmp(y->name, "_Noreturn")) { if (a) a->forced |= 2; }
+        RCC_next(S);
+        if (RCC_accept(S, ':')) {
+            RCC_expect(S, ':');
+            if (RCC_attrname(y, "gnu")) { fl |= RCC_attr1(S, a); continue; }
+            RCC_next(S);
+        }
+        if (S->tok.k == '(') RCC_skipparens(S);
+    }
+    RCC_next(S);
+    RCC_expect(S, ']');
+    return fl;
+}
+
+static int RCC_isstdattr(RCC_State *S) { return S->tok.k == '[' && RCC_peek(S) == '['; }
+
 /* Parses attributes, __declspec and asm labels. a collects what applies to a
    declaration; the result is a set of RCC_A_* flags for struct types. */
 static int RCC_attrs(RCC_State *S, RCC_Decl *a) {
@@ -111,6 +138,7 @@ static int RCC_attrs(RCC_State *S, RCC_Decl *a) {
             RCC_expect(S, ')');
             continue;
         }
+        if (RCC_isstdattr(S)) { fl |= RCC_stdattrs(S, a); continue; }
         if (k != RCC_K___attribute__ && k != RCC_K___declspec) return fl;
         RCC_next(S);
         RCC_expect(S, '(');
@@ -124,6 +152,7 @@ static int RCC_attrs(RCC_State *S, RCC_Decl *a) {
 /* ---- declaration specifiers ---- */
 
 static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a);
+static void RCC_checkalign(RCC_State *S, const RCC_Decl *a, const RCC_Type *t, int no);
 
 static void RCC_fields(RCC_State *S, RCC_Rec *r, int packed) {
     RCC_Field **pf = &r->fields, *f;
@@ -145,10 +174,13 @@ static void RCC_fields(RCC_State *S, RCC_Rec *r, int packed) {
             if (S->tok.k != ':' && S->tok.k != ';') t = RCC_declarator(S, base, &name, &b);
             if (RCC_accept(S, ':')) {
                 bw = (int)RCC_constexpr(S);
-                if (!RCC_isint(t) || bw < 0 || bw > RCC_sizeof(S, t) * 8 || (!bw && name)) RCC_error(S, loc, "invalid bit-field");
+                if (!RCC_isint(t) || t->quals & RCC_ATOMIC || bw < 0 || bw > RCC_sizeof(S, t) * 8 || (!bw && name)) RCC_error(S, loc, "invalid bit-field");
             }
             fl = RCC_attrs(S, &b);
+            RCC_checkalign(S, &b, t, bw >= 0 ? 1 : 2);
             if (r->flex) RCC_error(S, loc, "flexible array member is not last");
+            if (!name && bw < 0 && RCC_isrec(t) && !t->rec->tag) RCC_since(S, loc, 2011, 1998, 1, "an anonymous struct or union");
+            if (t->kind == RCC_ARRAY && t->len < 0) RCC_since(S, loc, 1999, 9998, 1, "a flexible array member");
             if (t->vla) RCC_error(S, loc, "variable length array in a structure");
             if (t->kind == RCC_ARRAY && t->len < 0) { r->flex = 1; t = RCC_arrayof(S, t->base, 0); t->oldstyle = 1; }
             if (!RCC_complete(t)) RCC_error(S, loc, "member has an incomplete type");
@@ -182,6 +214,7 @@ static RCC_Type *RCC_recspec(RCC_State *S) {
     RCC_Sym *tag = NULL;
     RCC_Type *t = NULL;
     RCC_Decl a;
+    RCC_Type *old = NULL;
     uint32_t loc;
     memset(&a, 0, sizeof a);
     RCC_next(S);
@@ -193,6 +226,11 @@ static RCC_Type *RCC_recspec(RCC_State *S) {
         /* a definition, or "struct x;", declares a new type in an inner scope */
         if (t && (S->tok.k == '{' || S->tok.k == ';') && t->vlaslot != S->level) t = NULL;
         if (t && t->kind != kind) RCC_error(S, loc, "'%s' is a different kind of tag", tag->name);
+        if (t && S->tok.k == '{' && t->rec->complete) {
+            if (S->std < 2023) RCC_error(S, loc, "redefinition of '%s'; an equal one needs -std=c23 or later", tag->name);
+            old = t;
+            t = NULL;
+        }
     } else if (S->tok.k != '{') {
         RCC_error(S, loc, "expected a struct or union body");
     }
@@ -200,19 +238,25 @@ static RCC_Type *RCC_recspec(RCC_State *S) {
         t = RCC_newtype(S, kind, NULL);
         t->rec = RCC_alloc(S, &S->perm, sizeof *t->rec);
         t->rec->tag = tag;
+        t->rec->open = S->std >= 2023;
         t->rec->align = 1;
         t->vlaslot = S->level; /* the scope the tag belongs to */
-        if (tag) RCC_bind(S, tag, t, 1);
+        if (old) tag->tag = t; /* until it is complete */
+        else if (tag) RCC_bind(S, tag, t, 1);
     }
     if (S->tok.k == '{') {
         int pack = S->pack;
-        if (t->rec->complete) RCC_error(S, loc, "redefinition of '%s'", tag ? tag->name : "struct");
         RCC_next(S);
         RCC_fields(S, t->rec, fl);
         RCC_next(S);
         fl |= RCC_attrs(S, &a);
         S->pack = pack;
         RCC_layout(S, t, fl & RCC_A_PACKED, a.align);
+    }
+    if (old) {
+        tag->tag = old;
+        if (!RCC_samerec(old->rec, t->rec, 0)) RCC_error(S, loc, "a different definition of '%s'", tag->name);
+        return old;
     }
     return t;
 }
@@ -221,8 +265,9 @@ static RCC_Type *RCC_enumspec(RCC_State *S) {
     RCC_Type *t = NULL;
     RCC_Sym *tag = NULL;
     RCC_Decl a, *first = NULL, *d;
-    int64_t v = 0, lo = 0, hi = 0;
-    int fl;
+    RCC_Type *under = NULL;
+    int64_t v = 0, lo = 0, hi = 0, cnt = 1;
+    int fl, again, big = 0;
     memset(&a, 0, sizeof a);
     RCC_next(S);
     fl = RCC_attrs(S, &a);
@@ -233,36 +278,85 @@ static RCC_Type *RCC_enumspec(RCC_State *S) {
         t->vlaslot = S->level;
         if (tag) RCC_bind(S, tag, t, 1);
     }
+    if (S->tok.k == ':' && (RCC_peek(S), RCC_istype(&S->peek))) {
+        RCC_since(S, S->tok.loc, 2023, 2011, 1, "an enumeration with a type");
+        RCC_next(S);
+        under = RCC_declspec(S, NULL)->uq;
+        if (!RCC_isint(under)) RCC_error(S, S->tok.loc, "the type of an enumeration is not an integer type");
+        t->kind = under->kind;
+    }
     if (!RCC_accept(S, '{')) return t;
+    again = t->len > 0;
     while (S->tok.k != '}') {
         RCC_Sym *y = S->tok.u.id;
         if (S->tok.k != RCC_T_ID) RCC_error(S, S->tok.loc, "expected an enumerator name");
-        d = RCC_newdecl(S, RCC_D_ENUM, y, &S->types[RCC_INT]);
+        d = RCC_newdecl(S, RCC_D_ENUM, y, under ? t : &S->types[RCC_INT]);
         RCC_next(S);
         RCC_attrs(S, &a);
-        if (RCC_accept(S, '=')) v = RCC_constexpr(S);
+        if (RCC_accept(S, '=')) { RCC_Node *n = RCC_constnode(S); v = n->u.i; big = v < 0 && RCC_isunsigned(S, n->ty); }
+        else if (big && !v) RCC_error(S, S->tok.loc, "enumerator out of range");
         d->val = v;
-        if (v != (int32_t)v) d->ty = &S->types[v > 0 && v <= 0xffffffff ? RCC_UINT : RCC_LLONG];
-        d->next = first;
-        first = d;
-        RCC_bind(S, y, d, 0);
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-        v++;
+        if (under) {
+            if (RCC_wrap(S, t, v) != v || (big && !RCC_isunsigned(S, t)) || (!big && v < 0 && RCC_isunsigned(S, t))) RCC_error(S, S->tok.loc, "enumerator out of range");
+        } else if (big || v != (int32_t)v) {
+            RCC_since(S, S->tok.loc, 2023, 1998, 1, "an enumerator that is not an 'int'");
+            d->ty = &S->types[big ? RCC_ULLONG : v > 0 && v <= 0xffffffff ? RCC_UINT : RCC_LLONG];
+        }
+        if (again && S->std >= 2023 && y->decl && y->decl->kind == RCC_D_ENUM && y->decl->scope == S->level && y->decl->val == v) first = first ? first : d;
+        else {
+            if (again) RCC_error(S, S->tok.loc, "a different definition of an enumeration");
+            d->next = first;
+            first = d;
+            RCC_bind(S, y, d, 0);
+        }
+        cnt++;
+        if (big) hi = -1;
+        else if (v < lo) lo = v;
+        if (hi != -1 && v > hi) hi = v;
+        if (v == INT64_MAX) big = 1;
+        v = (int64_t)((uint64_t)v + 1);
         if (!RCC_accept(S, ',')) break;
+        if (S->tok.k == '}') RCC_since(S, S->tok.loc, 1999, 2011, 1, "a comma after the last enumerator");
     }
     RCC_expect(S, '}');
     fl |= RCC_attrs(S, &a);
+    if (again && cnt != t->len) RCC_error(S, S->tok.loc, "a different definition of an enumeration");
+    t->len = cnt;
+    if (under || again) return t;
     t->kind = lo < 0 ? RCC_INT : RCC_UINT;
+    if (hi == -1) { t->kind = RCC_ULLONG; if (lo < 0) RCC_error(S, S->tok.loc, "no type can hold these enumerators"); }
+    else
     if (fl & RCC_A_PACKED) t->kind = lo < 0 ? lo >= -128 && hi < 128 ? RCC_SCHAR : lo >= -32768 && hi < 32768 ? RCC_SHORT : RCC_INT : hi < 256 ? RCC_UCHAR : hi < 65536 ? RCC_USHORT : RCC_UINT;
     if (hi > 0xffffffff || lo < INT32_MIN || (lo < 0 && hi > 0x7fffffff)) t->kind = RCC_LLONG;
+    if (S->std >= 2023 && (hi > 0x7fffffff || hi == -1 || lo < INT32_MIN)) for (d = first; d; d = d->next) d->ty = t; /* all have its type then */
     return t;
+}
+
+/* What _Alignas demands of the declaration a of something of type t; no: 1 if it is not for these, 2 for members. */
+static void RCC_checkalign(RCC_State *S, const RCC_Decl *a, const RCC_Type *t, int no) {
+    if (a->mode == RCC_M_AUTO && no) RCC_error(S, S->tok.loc, "'auto' does not apply here");
+    if (a->forced & 8 && no) RCC_error(S, S->tok.loc, "'constexpr' does not apply here");
+    if (!(a->forced & 4)) return;
+    if (no == 1 || t->kind == RCC_FUNC) RCC_error(S, S->tok.loc, "_Alignas does not apply here");
+    if (RCC_complete(t) && a->align < RCC_alignof(S, t)) RCC_error(S, S->tok.loc, "_Alignas is weaker than the alignment of the type");
+}
+
+static RCC_Type *RCC_unqual(RCC_State *S, RCC_Type *t) {
+    RCC_Type *n;
+    if (t->kind != RCC_ARRAY || !RCC_quals(t)) return t->uq;
+    n = RCC_arrayof(S, RCC_unqual(S, t->base), t->len);
+    n->lenx = t->lenx;
+    n->vla = t->vla;
+    n->vlaslot = t->vlaslot;
+    return n;
 }
 
 static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a) {
     RCC_Type *t = NULL;
-    int quals = 0, sign = 0, lng = 0, shrt = 0, k, storage = 0;
+    int quals = 0, sign = 0, lng = 0, shrt = 0, k, storage = 0, cplx = 0, autov = 0;
+    int64_t bits = 0;
     uint32_t loc = S->tok.loc;
+    if (RCC_deep(S)) RCC_error(S, loc, "too deeply nested");
     for (;;) {
         k = S->tok.k;
         switch (k) {
@@ -281,7 +375,15 @@ static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a) {
         case RCC_K___int64: lng = 2; break;
         case RCC_K_signed: sign = 1; break;
         case RCC_K_unsigned: sign = 2; break;
-        case RCC_K__Complex: RCC_error(S, S->tok.loc, "_Complex is not supported"); break;
+        case RCC_K__Complex: cplx = 1; break;
+        case RCC_K__BitInt:
+            RCC_since(S, S->tok.loc, 2023, 9998, 1, "_BitInt");
+            RCC_next(S);
+            RCC_expect(S, '(');
+            bits = RCC_constexpr(S);
+            if (!bits) bits = -1;
+            if (S->tok.k != ')') RCC_expect(S, ')');
+            break;
         case RCC_K_struct: case RCC_K_union:
             if (t) RCC_error(S, S->tok.loc, "two or more types in a declaration");
             t = RCC_recspec(S);
@@ -291,8 +393,24 @@ static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a) {
             continue;
         case RCC_K_const: quals |= RCC_CONST; break;
         case RCC_K_volatile: quals |= RCC_VOLATILE; break;
-        case RCC_K_restrict: case RCC_K_auto: case RCC_K_register: case RCC_K___extension__: break;
-        case RCC_K__Atomic: RCC_error(S, S->tok.loc, "_Atomic is not supported"); break;
+        case RCC_K_constexpr:
+            if (!a) RCC_error(S, S->tok.loc, "'constexpr' does not apply here");
+            a->forced |= 8;
+            quals |= RCC_CONST;
+            break;
+        case RCC_K___auto_type: autov = 2; break;
+        case RCC_K_auto: autov |= 1; break;
+        case RCC_K_restrict: case RCC_K_register: case RCC_K___extension__: break;
+        case RCC_K__Atomic:
+            quals |= RCC_ATOMIC;
+            if (RCC_peek(S) != '(') break;
+            if (t || sign || lng || shrt) RCC_error(S, S->tok.loc, "two or more types in a declaration");
+            RCC_next(S);
+            RCC_next(S);
+            t = RCC_typename(S);
+            if (t->quals) RCC_error(S, loc, "_Atomic of a qualified type");
+            if (S->tok.k != ')') RCC_expect(S, ')');
+            break;
         case RCC_K_typedef: case RCC_K_extern: case RCC_K_static:
             if (!a || storage) RCC_error(S, S->tok.loc, "unexpected storage class");
             storage = 1;
@@ -308,18 +426,25 @@ static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a) {
             RCC_next(S);
             RCC_expect(S, '(');
             al = RCC_istype(&S->tok) ? RCC_alignof(S, RCC_typename(S)) : (int)RCC_constexpr(S);
-            if (a && al > a->align) a->align = al;
+            if (!a) RCC_error(S, loc, "_Alignas does not apply here");
+            if (al < 0 || al & (al - 1)) RCC_error(S, loc, "%d is not a valid alignment", al);
+            if (al) a->forced |= 4;
+            if (al > a->align) a->align = al;
             if (S->tok.k != ')') RCC_expect(S, ')');
             break;
         }
-        case RCC_K_typeof:
+        case RCC_K_typeof: case RCC_K_typeof_unqual:
             RCC_next(S);
             if (S->tok.k != '(') RCC_expect(S, '(');
             RCC_next(S);
             t = RCC_istype(&S->tok) ? RCC_typename(S) : RCC_expr(S)->ty;
+            if (k == RCC_K_typeof_unqual) t = RCC_unqual(S, t);
             if (S->tok.k != ')') RCC_expect(S, ')');
             break;
         case RCC_K___builtin_va_list: t = S->t_valist; break;
+        case '[':
+            if (!RCC_isstdattr(S)) goto done;
+            /* fall through */
         case RCC_K___attribute__: case RCC_K___declspec: {
             RCC_Decl none;
             memset(&none, 0, sizeof none);
@@ -331,24 +456,40 @@ static RCC_Type *RCC_declspec(RCC_State *S, RCC_Decl *a) {
         RCC_next(S);
     }
 done:
-    if (sign || lng || shrt) {
+    if (bits) {
+        if (t || lng || shrt || cplx) RCC_error(S, loc, "invalid combination of type specifiers");
+        t = RCC_bitint(S, bits, sign == 2, loc);
+    } else if (sign || lng || shrt) {
         int b = t ? t->kind : RCC_INT;
         if (b == RCC_DOUBLE && lng == 1) b = RCC_LDOUBLE;
         else if (b == RCC_CHAR && sign && !lng && !shrt) b = sign == 1 ? RCC_SCHAR : RCC_UCHAR;
+        else if (b == RCC_INT && lng < 3 && lng == 2 && (RCC_since(S, loc, 1999, 2011, 1, "'long long'"), 0)) {}
         else if (b == RCC_INT && lng < 3) b = (shrt ? RCC_SHORT : lng == 1 ? RCC_LONG : lng ? RCC_LLONG : RCC_INT) + (sign == 2);
         else RCC_error(S, loc, "invalid combination of type specifiers");
         t = &S->types[b];
+    }
+    if (cplx) {
+        if (t && !RCC_isarith(t)) RCC_error(S, loc, "invalid use of _Complex");
+        t = RCC_cplxof(S, t ? t : &S->types[RCC_DOUBLE]);
+    }
+    if (!t && (autov > 1 || (autov && S->std >= 2023))) {
+        if (!a) RCC_error(S, loc, "'auto' does not apply here");
+        a->mode = RCC_M_AUTO;
+        t = &S->types[RCC_INT];
     }
     if (!t) {
         char b[80];
         if (!storage && !quals && !(a && a->is_inline)) {
             /* before C99, "f() { }" declared a function returning int */
-            if (S->tok.k == RCC_T_ID && (S->level || !a || RCC_peek(S) != '(')) RCC_error(S, loc, "unknown type name %s", RCC_tokname(S, b));
+            if (S->tok.k == RCC_T_ID && (S->level || !a || RCC_peek(S) != '(')) RCC_error(S, loc, "unknown type name %s%s", RCC_tokname(S, b), RCC_notdec(S->tok.u.id));
             if (S->tok.k != RCC_T_ID) RCC_error(S, loc, "expected a declaration before %s", RCC_tokname(S, b));
         }
+        if (S->tok.k == RCC_T_ID && S->tok.u.id->later) RCC_error(S, S->tok.loc, "");
+        if (S->std >= 1999 && !S->gnu) RCC_error(S, loc, "a declaration without a type needs -std=c89");
         RCC_warn(S, loc, "type defaults to 'int'");
         t = &S->types[RCC_INT];
     }
+    if (quals & RCC_ATOMIC && (t->kind == RCC_ARRAY || t->kind == RCC_FUNC)) RCC_error(S, loc, "_Atomic of an array or function");
     return quals ? RCC_qualify(S, t, quals) : t;
 }
 
@@ -358,7 +499,7 @@ static RCC_Type *RCC_params(RCC_State *S, RCC_Type *ret) {
     RCC_Type *f = RCC_newtype(S, RCC_FUNC, ret);
     RCC_Field **pf = &f->params, *p;
     int base = S->nscope;
-    if (S->tok.k == ')') { f->oldstyle = 1; RCC_next(S); return f; }
+    if (S->tok.k == ')') { f->oldstyle = S->std < 2023; RCC_next(S); return f; } /* from C23 on, () means (void) */
     if (S->tok.k == RCC_T_ID && !RCC_istype(&S->tok)) { /* K&R identifier list */
         f->oldstyle = 2;
         do {
@@ -379,11 +520,13 @@ static RCC_Type *RCC_params(RCC_State *S, RCC_Type *ret) {
         RCC_Type *t;
         RCC_Sym *name = NULL;
         uint32_t loc = S->tok.loc;
+        if (!f->params && S->tok.k == RCC_T_ELLIPSIS) RCC_since(S, loc, 2023, 1998, 1, "'...' without a parameter before it");
         if (RCC_accept(S, RCC_T_ELLIPSIS)) { f->variadic = 1; break; }
         memset(&a, 0, sizeof a);
         t = RCC_declspec(S, &a);
         t = RCC_declarator(S, t, &name, &a);
         RCC_attrs(S, &a);
+        RCC_checkalign(S, &a, t, 1);
         if (t->kind == RCC_VOID && !name && !f->params && S->tok.k == ')') break;
         if (t->kind == RCC_ARRAY) { RCC_Type *b = t->base; int q = t->quals; t = RCC_ptrto(S, b); if (q) t = RCC_qualify(S, t, q); }
         else if (t->kind == RCC_FUNC) t = RCC_ptrto(S, t);
@@ -409,6 +552,7 @@ static RCC_Type *RCC_params(RCC_State *S, RCC_Type *ret) {
 }
 
 static RCC_Type *RCC_suffix(RCC_State *S, RCC_Type *t) {
+    if (RCC_isstdattr(S)) RCC_attrs(S, NULL);
     if (S->tok.k == '(') {
         RCC_next(S);
         if (t->kind == RCC_FUNC || t->kind == RCC_ARRAY) RCC_error(S, S->tok.loc, "function returning a function or array");
@@ -423,7 +567,9 @@ static RCC_Type *RCC_suffix(RCC_State *S, RCC_Type *t) {
         for (;; RCC_next(S)) {
             if (S->tok.k == RCC_K_const) quals |= RCC_CONST;
             else if (S->tok.k == RCC_K_volatile) quals |= RCC_VOLATILE;
+            else if (S->tok.k == RCC_K__Atomic) quals |= RCC_ATOMIC;
             else if (S->tok.k != RCC_K_static && S->tok.k != RCC_K_restrict) break;
+            RCC_since(S, S->tok.loc, 1999, 9998, 1, "a qualifier in an array parameter");
         }
         if (S->tok.k == '*' && RCC_peek(S) == ']') { RCC_next(S); star = 1; }
         if (S->tok.k != ']') {
@@ -441,11 +587,13 @@ static RCC_Type *RCC_suffix(RCC_State *S, RCC_Type *t) {
             if (a->len < 0) RCC_error(S, loc, "array size is negative");
         } else if (n) {
             /* the length is evaluated when the declaration is reached */
+            RCC_since(S, loc, 1999, 9998, 1, "a variable length array");
             RCC_Node *m = RCC_alloc(S, &S->perm, sizeof *m);
             *m = *n;
             a->lenx = m;
             a->vla = 1;
         } else if (star) {
+            RCC_since(S, loc, 1999, 9998, 1, "a variable length array");
             a->len = 0;
         }
         if (t->kind == RCC_ARRAY && t->vla) a->vla = 1;
@@ -457,6 +605,7 @@ static RCC_Type *RCC_suffix(RCC_State *S, RCC_Type *t) {
 static RCC_Type *RCC_declarator(RCC_State *S, RCC_Type *t, RCC_Sym **name, RCC_Decl *attr) {
     RCC_Decl none;
     if (!attr) { memset(&none, 0, sizeof none); attr = &none; }
+    if (RCC_deep(S)) RCC_error(S, S->tok.loc, "too deeply nested");
     RCC_attrs(S, attr);
     while (RCC_accept(S, '*')) {
         int q = 0;
@@ -464,8 +613,9 @@ static RCC_Type *RCC_declarator(RCC_State *S, RCC_Type *t, RCC_Sym **name, RCC_D
         for (;;) {
             if (RCC_accept(S, RCC_K_const)) q |= RCC_CONST;
             else if (RCC_accept(S, RCC_K_volatile)) q |= RCC_VOLATILE;
+            else if (RCC_accept(S, RCC_K__Atomic)) q |= RCC_ATOMIC;
             else if (!RCC_accept(S, RCC_K_restrict)) {
-                if (S->tok.k != RCC_K___attribute__ && S->tok.k != RCC_K___declspec) break;
+                if (S->tok.k != RCC_K___attribute__ && S->tok.k != RCC_K___declspec && !RCC_isstdattr(S)) break;
                 RCC_attrs(S, attr);
             }
         }
@@ -491,6 +641,7 @@ static RCC_Type *RCC_declarator(RCC_State *S, RCC_Type *t, RCC_Sym **name, RCC_D
         *name = S->tok.u.id;
         attr->loc = S->tok.loc;
         RCC_next(S);
+        if (RCC_isstdattr(S)) RCC_attrs(S, attr);
     }
     return RCC_suffix(S, t);
 }
@@ -570,12 +721,37 @@ static int RCC_addrconst(RCC_State *S, RCC_Node *n, RCC_Decl **sym, int64_t *off
 
 static void RCC_ldbytes(RCC_State *S, long double f, uint8_t *b);
 
+/* C23: a constexpr object gets exactly the value of its initializer n. */
+static void RCC_cexprinit(RCC_State *S, RCC_Node *n, RCC_Type *t) {
+    RCC_Node *v;
+    int bad = 0;
+    if (RCC_isrec(t) || t->cplx) return;
+    if (n->op != RCC_N_CONST && n->op != RCC_N_FCONST) RCC_error(S, n->loc, "initializer is not constant");
+    v = RCC_coerce(S, n, t, "initialization");
+    if (t->kind == RCC_PTR) bad = v->u.i != 0;
+    else if (n->op == RCC_N_CONST && v->op == RCC_N_CONST) bad = t->kind == RCC_BOOL ? (uint64_t)n->u.i > 1 : v->u.i != n->u.i || (v->u.i < 0 && RCC_isunsigned(S, t) != RCC_isunsigned(S, n->ty));
+    else if (n->op == RCC_N_FCONST) bad = !RCC_isflo(t) || (*n->u.f == *n->u.f && (t->kind == RCC_FLOAT ? (long double)(float)*n->u.f : t->kind == RCC_DOUBLE ? (long double)(double)*n->u.f : *n->u.f) != *n->u.f);
+    if (bad) RCC_error(S, n->loc, "a constexpr object cannot hold this value exactly");
+    if (RCC_isscalar(S->cexpr->ty)) {
+        S->cexpr->cval = RCC_alloc(S, &S->perm, sizeof *v);
+        *S->cexpr->cval = *v;
+        S->cexpr->cval->ty = t->uq;
+        if (v->op == RCC_N_FCONST) { S->cexpr->cval->u.f = RCC_alloc(S, &S->perm, sizeof *v->u.f); *S->cexpr->cval->u.f = *v->u.f; }
+    }
+}
+
 static void RCC_initleaf(RCC_State *S, int slot, RCC_Type *t, int64_t off, RCC_Field *bf, RCC_Node *n) {
     RCC_Decl *sym = NULL;
     int64_t v = 0;
     int sz = (int)RCC_sizeof(S, t);
     char *p;
+    if (S->cexpr) RCC_cexprinit(S, RCC_decay(S, n), t);
     n = RCC_coerce(S, n, t, "initialization");
+    if (n->op == RCC_N_CPLX) {
+        RCC_initleaf(S, slot, t->base, off, NULL, n->a);
+        RCC_initleaf(S, slot, t->base, off + sz / 2, NULL, n->b);
+        return;
+    }
     if (slot) {
         RCC_Adr a = RCC_adr(RCC_slotaddr(S, slot), off);
         int x;
@@ -670,15 +846,18 @@ static int RCC_initstr(RCC_State *S, int slot, RCC_Type *t, int64_t off, int64_t
 /* Initializes one object. Returns the element count of an unsized array. */
 static int64_t RCC_initelem(RCC_State *S, int slot, RCC_Type *t, int64_t off, RCC_Field *bf) {
     int64_t cnt = 0;
+    if (RCC_deep(S)) RCC_error(S, S->tok.loc, "too deeply nested");
     if (RCC_initstr(S, slot, t, off, &cnt)) return cnt;
     if (S->tok.k == '{' && !S->initpend) {
         RCC_next(S);
-        if (t->kind >= RCC_ARRAY) return RCC_initagg(S, slot, t, off, 1, 0);
-        if (S->tok.k != '}') { RCC_initelem(S, slot, t, off, bf); RCC_accept(S, ','); }
+        if (S->tok.k == '}') RCC_since(S, S->tok.loc, 2023, 2011, 1, "an empty initializer");
+        if (t->kind >= RCC_ARRAY && !t->cplx) return RCC_initagg(S, slot, t, off, 1, 0);
+        if (S->tok.k == '}') RCC_initleaf(S, slot, t, off, bf, RCC_num(S, &S->types[RCC_INT], 0));
+        else { RCC_initelem(S, slot, t, off, bf); RCC_accept(S, ','); }
         RCC_expect(S, '}');
         return 0;
     }
-    if (t->kind >= RCC_ARRAY) {
+    if (t->kind >= RCC_ARRAY && !t->cplx) {
         if (!S->initpend) {
             if (S->tok.k == RCC_T_STR) return RCC_initagg(S, slot, t, off, 0, 0); /* for a member further inside */
             S->initpend = RCC_assign(S);
@@ -724,6 +903,7 @@ static int64_t RCC_initagg(RCC_State *S, int slot, RCC_Type *t, int64_t off, int
         eo = f ? f->off : 0;
         if (!S->initpend && (S->tok.k == '.' || S->tok.k == '[' || (S->tok.k == RCC_T_ID && brace && !arr && RCC_peek(S) == ':'))) {
             if (!brace && !desg) return max;
+            RCC_since(S, S->tok.loc, 1999, 2020, 1, "a designated initializer");
             if (arr) {
                 if (S->tok.k != '[') RCC_error(S, S->tok.loc, "expected an array designator");
                 RCC_next(S);
@@ -816,7 +996,14 @@ static void RCC_staticinit(RCC_State *S, RCC_Decl *d, int init) {
     int64_t size, n;
     size_t at;
     RCC_Node *pend = S->initpend;
-    S->initpend = NULL;
+    RCC_Decl *cexpr = S->cexpr;
+    if (init < 2) S->initpend = NULL;
+    S->cexpr = NULL;
+    if (d->forced & 8) {
+        if (!init) RCC_error(S, d->loc, "a constexpr object needs an initializer");
+        if (RCC_quals(d->ty) & ~RCC_CONST) RCC_error(S, d->loc, "invalid qualifier for a constexpr object");
+        S->cexpr = d;
+    }
     S->ibbase = base;
     S->ibdesg = 0;
     memset(&S->ib, 0, sizeof S->ib);
@@ -859,7 +1046,8 @@ static void RCC_staticinit(RCC_State *S, RCC_Decl *d, int init) {
     S->ibbase = oldbase;
     free(S->ib.p);
     S->ib = ib;
-    S->initpend = pend;
+    S->cexpr = cexpr;
+    S->initpend = init < 2 ? pend : NULL;
     k = RCC_link(S, d);
     y = &S->lsym[k];
     if (y->sec != RCC_SEC_UNDEF && y->sec != RCC_SEC_COMMON && y->sec != RCC_SEC_DYN && y->bind != RCC_WEAK)
@@ -889,13 +1077,15 @@ static void RCC_localinit(RCC_State *S, RCC_Decl *d, int slot) {
     }
 }
 
-static RCC_Node *RCC_compound(RCC_State *S, RCC_Type *t) {
+static RCC_Node *RCC_compound(RCC_State *S, RCC_Type *t, const RCC_Decl *a) {
     RCC_Decl *d;
     RCC_Region r;
     RCC_Node *n;
-    if (!S->f) {
+    RCC_since(S, S->tok.loc, 1999, 9998, 1, "a compound literal");
+    if (!S->f || (a && (a->is_static || a->forced & 8))) {
         d = RCC_newdecl(S, RCC_D_VAR, NULL, t);
         d->is_static = 1;
+        if (a) { d->tls = a->tls; d->forced = a->forced & 8; }
         RCC_staticinit(S, d, 1);
         n = RCC_node(S, RCC_N_VAR, d->ty, NULL, NULL);
         n->u.d = d;
@@ -927,7 +1117,7 @@ static void RCC_staticassert(RCC_State *S) {
     if (RCC_accept(S, ',')) {
         char *s = RCC_strlit(S, &e, &n);
         if (!v) RCC_error(S, loc, "static assertion failed: %s", s);
-    }
+    } else RCC_since(S, loc, 2023, 2017, 1, "a static assertion without a message");
     if (!v) RCC_error(S, loc, "static assertion failed");
     RCC_expect(S, ')');
     RCC_expect(S, ';');
@@ -1000,6 +1190,7 @@ static RCC_Decl *RCC_declare(RCC_State *S, RCC_Sym *name, RCC_Type *t, const RCC
 /* K&R parameter declarations between the declarator and the body. */
 static void RCC_knr(RCC_State *S, RCC_Type *f) {
     RCC_Field *p;
+    if (S->std >= 2023) RCC_error(S, S->tok.loc, "parameters declared after the parentheses need -std=c17 or earlier");
     while (S->tok.k != '{') {
         RCC_Decl a;
         RCC_Type *base, *t;
@@ -1045,16 +1236,26 @@ static RCC_Type *RCC_modetype(RCC_State *S, const RCC_Type *t, int size) {
     return &S->types[kinds[i] + RCC_isunsigned(S, t)];
 }
 
-/* Parses the declaration at the current token. */
-static void RCC_declaration(RCC_State *S) {
+/* The start of an initializer. With 'auto', pend is all of it. */
+static int RCC_hasinit(RCC_State *S, RCC_Node *pend) {
+    if (!pend) return RCC_accept(S, '=');
+    S->initpend = pend;
+    return 2;
+}
+
+/* Parses the declaration at the current token; pre: what attributes before it said, or NULL. */
+static void RCC_declaration(RCC_State *S, const RCC_Decl *pre) {
     RCC_Decl a, b, *d;
     RCC_Type *base, *t;
+    RCC_Node *pend;
     RCC_Sym *name;
     int first = 1;
     if (S->tok.k == RCC_K__Static_assert) { RCC_staticassert(S); return; }
     if (S->tok.k == RCC_K_asm && !S->level) { RCC_error(S, S->tok.loc, "assembly is not supported"); return; }
-    memset(&a, 0, sizeof a);
+    if (pre) a = *pre;
+    else memset(&a, 0, sizeof a);
     base = RCC_declspec(S, &a);
+    if (a.forced & 8 && (S->level || !a.is_extern)) a.is_static = 1;
     if (S->tok.k == ';') { RCC_next(S); return; }
     for (;; first = 0) {
         b = a;
@@ -1062,8 +1263,18 @@ static void RCC_declaration(RCC_State *S) {
         b.loc = S->tok.loc;
         t = RCC_declarator(S, base, &name, &b);
         RCC_attrs(S, &b);
-        if (b.mode) t = RCC_modetype(S, t, b.mode);
+        pend = NULL;
+        if (b.mode == RCC_M_AUTO && b.kind < 100) {
+            if (t != base || !name || S->tok.k != '=') RCC_error(S, b.loc, "'auto' needs a plain name with an initializer");
+            RCC_next(S);
+            if (S->tok.k == '{') RCC_error(S, b.loc, "'auto' needs an expression as its initializer");
+            pend = RCC_decay(S, RCC_assign(S));
+            if (pend->ty->kind == RCC_VOID) RCC_error(S, b.loc, "variable has type void");
+            t = RCC_qualify(S, pend->ty->uq, base->quals);
+        } else if (b.mode && b.mode != RCC_M_AUTO) t = RCC_modetype(S, t, b.mode);
         if (!name) { char s[80]; RCC_error(S, b.loc, "expected a name before %s", RCC_tokname(S, s)); }
+        RCC_checkalign(S, &b, t, b.kind >= 100);
+        if (b.forced & 8 && (t->kind == RCC_FUNC || b.is_extern)) RCC_error(S, b.loc, "'constexpr' does not apply here");
         if (b.kind >= 100) {
             RCC_typedefs(S, name, t, &b);
         } else if (t->kind == RCC_FUNC || b.is_extern || !S->level) {
@@ -1081,12 +1292,12 @@ static void RCC_declaration(RCC_State *S) {
             }
             if (b.alias) { d->next = S->aliases; S->aliases = d; d->defined |= 1; }
             else if (t->kind != RCC_FUNC) {
-                if (S->tok.k == '=') {
+                int i = RCC_hasinit(S, pend);
+                if (i) {
                     if (S->level) RCC_error(S, S->tok.loc, "extern variable with an initializer in a block");
-                    RCC_next(S);
                     if (d->defined & 1) RCC_error(S, b.loc, "redefinition of '%s'", name->name);
                     d->ty = t;
-                    RCC_staticinit(S, d, 1);
+                    RCC_staticinit(S, d, i);
                 } else if (!b.is_extern && !(d->defined & 1) && !d->tentative) {
                     d->tentative = 1;
                     d->next = S->tenthead;
@@ -1100,7 +1311,8 @@ static void RCC_declaration(RCC_State *S) {
             d->section = b.section;
             d->tls = b.tls;
             RCC_bind(S, name, d, 0);
-            { int i = RCC_accept(S, '='); RCC_staticinit(S, d, i); }
+            d->forced = b.forced;
+            { int i = RCC_hasinit(S, pend); RCC_staticinit(S, d, i); }
         } else {
             if (name->decl && name->decl->scope == S->level && name->decl->kind != RCC_D_TYPEDEF) RCC_error(S, b.loc, "redefinition of '%s'", name->name);
             d = RCC_newdecl(S, RCC_D_LOCAL, name, t);
@@ -1117,11 +1329,22 @@ static void RCC_declaration(RCC_State *S) {
                 v = RCC_op(S, RCC_ALLOCA, RCC_I64, RCC_gen(S, RCC_sizenode(S, t)), 0, 0);
                 RCC_store(S, RCC_I64, RCC_slotaddr(S, d->slot), 0, v, 0);
                 RCC_bind(S, name, d, 0);
+                if (S->tok.k == '=') {
+                    int m[3];
+                    RCC_since(S, S->tok.loc, 2023, 9998, 1, "an initializer for a variable length array");
+                    RCC_next(S);
+                    RCC_expect(S, '{');
+                    RCC_expect(S, '}');
+                    m[0] = RCC_load(S, RCC_I64, RCC_slotaddr(S, d->slot), 0, 0);
+                    m[1] = RCC_iconst(S, RCC_I32, 0);
+                    m[2] = RCC_gen(S, RCC_sizenode(S, t));
+                    RCC_libcalln(S, "memset", RCC_VOID, m, 3);
+                }
             } else {
                 int al = RCC_alignof(S, t), room = 0, init;
                 if (b.align > al) al = b.align;
                 d->align = b.align;
-                if (S->tok.k != '=') RCC_needcomplete(S, t, b.loc);
+                if (S->tok.k != '=' && !pend) RCC_needcomplete(S, t, b.loc);
                 if (t->kind == RCC_VOID) RCC_error(S, b.loc, "variable has type void");
                 if (al > 16) { /* frames are only aligned to 16: leave room, and keep a pointer */
                     room = RCC_newslot(S, 0, 16);
@@ -1131,7 +1354,7 @@ static void RCC_declaration(RCC_State *S) {
                 } else d->slot = RCC_newslot(S, RCC_sizeof(S, t), al < 1 ? 1 : al);
                 RCC_bind(S, name, d, 0);
                 init = room ? RCC_newslot(S, RCC_sizeof(S, t), 16) : d->slot;
-                if (!RCC_accept(S, '=')) init = 0;
+                if (!RCC_hasinit(S, pend)) init = 0;
                 else RCC_localinit(S, d, init);
                 if (room) {
                     S->f->slot[room].size = RCC_sizeof(S, d->ty) + al;
@@ -1145,6 +1368,8 @@ static void RCC_declaration(RCC_State *S) {
 }
 
 static int RCC_localdecl(RCC_State *S) {
+    RCC_Decl a, *pre = NULL;
+    if (RCC_isstdattr(S)) { memset(&a, 0, sizeof a); RCC_attrs(S, &a); pre = &a; }
     if (S->tok.k == RCC_K__Static_assert) { RCC_staticassert(S); return 1; }
     if (!RCC_istype(&S->tok) && S->tok.k != RCC_K___extension__) return 0;
     if (S->tok.k == RCC_T_ID && RCC_peek(S) == ':') return 0; /* a label */
@@ -1153,7 +1378,7 @@ static int RCC_localdecl(RCC_State *S) {
         if (!RCC_istype(&S->peek)) return 0;
     }
     if (S->tok.k == RCC_K___attribute__ && RCC_peek(S) != '(') return 0;
-    RCC_declaration(S);
+    RCC_declaration(S, pre);
     return 1;
 }
 
@@ -1248,10 +1473,9 @@ static void RCC_dispatch(RCC_State *S, int v, int ty, RCC_Case *c, int n, int de
 static RCC_Node *RCC_condition(RCC_State *S) {
     RCC_Node *n;
     RCC_expect(S, '(');
-    n = RCC_decay(S, RCC_expr(S));
+    n = RCC_expr(S);
     RCC_expect(S, ')');
-    if (!RCC_isscalar(n->ty)) RCC_error(S, n->loc, "condition is not a scalar");
-    return n;
+    return RCC_truth(S, n, n->loc);
 }
 
 /* Jumps to the case for the value in slot address sv. */
@@ -1412,12 +1636,28 @@ static void RCC_asmstmt(RCC_State *S) {
     RCC_op(S, RCC_FENCE, 0, 0, 0, 1);
 }
 
+static void RCC_stmt(RCC_State *S, RCC_Node **last);
+
+/* What follows a label: a statement, or from C23 on also a declaration or nothing. */
+static void RCC_labeled(RCC_State *S, RCC_Node **last) {
+    uint32_t loc = S->tok.loc;
+    if (S->tok.k == '}') RCC_since(S, loc, 2023, 2023, 1, "a label at the end of a block");
+    else if (RCC_localdecl(S)) RCC_since(S, loc, 2023, 2023, 1, "a label before a declaration");
+    else RCC_stmt(S, last);
+}
+
 /* last: receives the final expression of a statement expression. */
 static void RCC_stmt(RCC_State *S, RCC_Node **last) {
     RCC_Node *n, *c;
     int b, e, k, base;
     uint32_t loc = S->tok.loc;
+    if (RCC_deep(S)) RCC_error(S, loc, "too deeply nested");
     switch (S->tok.k) {
+    case '[':
+        if (!RCC_isstdattr(S)) break;
+        RCC_attrs(S, NULL);
+        RCC_stmt(S, last);
+        return;
     case ';': RCC_next(S); return;
     case '{':
         base = S->nscope;
@@ -1462,12 +1702,14 @@ static void RCC_stmt(RCC_State *S, RCC_Node **last) {
         base = S->nscope;
         k = S->vlasp;
         S->level++;
-        if (!RCC_localdecl(S)) {
+        loc = S->tok.loc;
+        if (RCC_localdecl(S)) RCC_since(S, loc, 1999, 1998, 0, "a declaration in 'for'");
+        else {
             if (S->tok.k != ';') RCC_gen(S, RCC_expr(S));
             RCC_expect(S, ';');
         }
         n = c = NULL;
-        if (S->tok.k != ';') { n = RCC_decay(S, RCC_expr(S)); if (!RCC_isscalar(n->ty)) RCC_error(S, n->loc, "condition is not a scalar"); }
+        if (S->tok.k != ';') { n = RCC_expr(S); n = RCC_truth(S, n, n->loc); }
         RCC_expect(S, ';');
         if (S->tok.k != ')') c = RCC_expr(S);
         RCC_expect(S, ')');
@@ -1505,7 +1747,7 @@ static void RCC_stmt(RCC_State *S, RCC_Node **last) {
             if (S->cur) RCC_jmp(S, b);
             RCC_start(S, b);
         }
-        if (S->tok.k != '}') RCC_stmt(S, last);
+        RCC_labeled(S, last);
         return;
     case RCC_K_break: case RCC_K_continue:
         b = S->tok.k == RCC_K_break ? S->brk : S->cont;
@@ -1558,7 +1800,7 @@ static void RCC_stmt(RCC_State *S, RCC_Node **last) {
             if (S->cur) RCC_jmp(S, b);
             RCC_start(S, b);
             RCC_attrs(S, NULL);
-            if (S->tok.k != '}') RCC_stmt(S, last);
+            RCC_labeled(S, last);
             return;
         }
     }
@@ -1570,10 +1812,15 @@ static void RCC_stmt(RCC_State *S, RCC_Node **last) {
 
 /* { ... }, without opening a scope. */
 static void RCC_block(RCC_State *S, RCC_Node **last) {
+    int seen = 0;
     RCC_expect(S, '{');
     while (S->tok.k != '}') {
         if (S->tok.k == RCC_T_EOF) RCC_error(S, S->tok.loc, "expected '}' at end of input");
-        if (!RCC_localdecl(S)) RCC_stmt(S, last);
+        {
+            uint32_t loc = S->tok.loc;
+            if (!RCC_localdecl(S)) { RCC_stmt(S, last); seen = 1; }
+            else if (seen) RCC_since(S, loc, 1999, 1998, 1, "a declaration after a statement");
+        }
     }
     RCC_next(S);
 }
@@ -1709,6 +1956,7 @@ static void RCC_body(RCC_State *S, RCC_Decl *d) {
     S->sw = NULL;
     S->level = 1;
     f->entry = f->tail = S->cur = RCC_newblk(S);
+    { RCC_Field *p; for (p = d->ty->params; p; p = p->next) if (!p->name) RCC_since(S, p->loc, 2023, 1998, 1, "a parameter without a name"); }
     RCC_params_in(S, d);
     RCC_block(S, NULL);
     if (S->cur) {
@@ -1824,7 +2072,7 @@ static void RCC_unit(RCC_State *S) {
     RCC_next(S);
     while (S->tok.k != RCC_T_EOF) {
         if (RCC_accept(S, ';')) continue;
-        RCC_declaration(S);
+        RCC_declaration(S, NULL);
         RCC_reset(&S->tmp);
     }
     for (d = S->aliases; d; d = d->next) { /* aliases of functions that are not written yet wait for them */

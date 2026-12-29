@@ -1,27 +1,14 @@
 /* One C++ source file from beginning to end, and the options of r++. */
 
 static const char RCC_cxxdefs[] =
-    "#undef __STDC_VERSION__\n#undef __GNUC_STDC_INLINE__\n#define __cplusplus 201703L\n#define __has_cpp_attribute(x) __has_attribute(x)\n#define __has_feature(x) 0\n#define __has_extension(x) 0\n#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#define __GNUC__ 9\n#define __GNUC_MINOR__ 4\n#define __GNUC_PATCHLEVEL__ 0\n#define __GNUG__ 9\n#define __null 0L\n#define __BIGGEST_ALIGNMENT__ 16\n#define __GXX_EXPERIMENTAL_CXX0X__ 1\n#define __GXX_RTTI 1\n#define __GXX_WEAK__ 1\n"
+    "#undef __STDC_VERSION__\n#undef __GNUC_STDC_INLINE__\n#define __has_cpp_attribute(x) __has_attribute(x)\n#define __has_feature(x) 0\n#define __has_extension(x) 0\n#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#define __GNUC__ 9\n#define __GNUC_MINOR__ 4\n#define __GNUC_PATCHLEVEL__ 0\n#define __GNUG__ 9\n#define __null 0L\n#define __BIGGEST_ALIGNMENT__ 16\n#define __GXX_EXPERIMENTAL_CXX0X__ 1\n#define __GXX_RTTI 1\n#define __GXX_WEAK__ 1\n"
     "#define __GXX_ABI_VERSION 1002\n#define __EXCEPTIONS 1\n#define __DEPRECATED 1\n#define __VERSION__ \"9.4.0 compatible r++\"\n"
     "#define __FLT_HAS_INFINITY__ 1\n#define __FLT_HAS_QUIET_NAN__ 1\n#define __FLT_HAS_DENORM__ 1\n#define __FLT_DENORM_MIN__ (__FLT_MIN__ * __FLT_EPSILON__)\n#define __DBL_DENORM_MIN__ (__DBL_MIN__ * __DBL_EPSILON__)\n#define __LDBL_DENORM_MIN__ (__LDBL_MIN__ * __LDBL_EPSILON__)\n#define __DBL_HAS_INFINITY__ 1\n#define __DBL_HAS_QUIET_NAN__ 1\n#define __DBL_HAS_DENORM__ 1\n"
     "#define __LDBL_HAS_INFINITY__ 1\n#define __LDBL_HAS_QUIET_NAN__ 1\n#define __LDBL_HAS_DENORM__ 1\n"
-    "#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16\n#define __GCC_ATOMIC_BOOL_LOCK_FREE 2\n#define __GCC_ATOMIC_CHAR_LOCK_FREE 2\n#define __GCC_ATOMIC_SHORT_LOCK_FREE 2\n"
+    "#define __GCC_ATOMIC_BOOL_LOCK_FREE 2\n#define __GCC_ATOMIC_CHAR_LOCK_FREE 2\n#define __GCC_ATOMIC_SHORT_LOCK_FREE 2\n"
     "#define __GCC_ATOMIC_INT_LOCK_FREE 2\n#define __GCC_ATOMIC_LONG_LOCK_FREE 2\n#define __GCC_ATOMIC_LLONG_LOCK_FREE 2\n#define __GCC_ATOMIC_POINTER_LOCK_FREE 2\n"
     "#define __GCC_ATOMIC_CHAR16_T_LOCK_FREE 2\n#define __GCC_ATOMIC_CHAR32_T_LOCK_FREE 2\n#define __GCC_ATOMIC_WCHAR_T_LOCK_FREE 2\n#define __GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1\n"
     "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 1\n#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 1\n#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1\n#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 1\n"
-    "#define __ATOMIC_RELAXED 0\n#define __ATOMIC_CONSUME 1\n#define __ATOMIC_ACQUIRE 2\n#define __ATOMIC_RELEASE 3\n#define __ATOMIC_ACQ_REL 4\n#define __ATOMIC_SEQ_CST 5\n"
-    "#define __cpp_aggregate_bases 201603L\n#define __cpp_aggregate_nsdmi 201304L\n#define __cpp_alias_templates 200704L\n#define __cpp_aligned_new 201606L\n"
-    "#define __cpp_attributes 200809L\n#define __cpp_binary_literals 201304L\n#define __cpp_capture_star_this 201603L\n#define __cpp_constexpr 201603L\n#define __cpp_decltype 200707L\n"
-    "#define __cpp_decltype_auto 201304L\n#define __cpp_deduction_guides 201703L\n#define __cpp_delegating_constructors 200604L\n#define __cpp_digit_separators 201309L\n"
-    "#define __cpp_enumerator_attributes 201411L\n#define __cpp_exceptions 199711L\n#define __cpp_fold_expressions 201603L\n#define __cpp_generic_lambdas 201304L\n"
-    "#define __cpp_guaranteed_copy_elision 201606L\n#define __cpp_hex_float 201603L\n#define __cpp_if_constexpr 201606L\n#define __cpp_inheriting_constructors 201511L\n"
-    "#define __cpp_init_captures 201304L\n#define __cpp_initializer_lists 200806L\n#define __cpp_inline_variables 201606L\n#define __cpp_lambdas 200907L\n"
-    "#define __cpp_namespace_attributes 201411L\n#define __cpp_nested_namespace_definitions 201411L\n#define __cpp_noexcept_function_type 201510L\n#define __cpp_nontype_template_args 201411L\n"
-    "#define __cpp_nontype_template_parameter_auto 201606L\n#define __cpp_nsdmi 200809L\n#define __cpp_range_based_for 201603L\n#define __cpp_raw_strings 200710L\n"
-    "#define __cpp_ref_qualifiers 200710L\n#define __cpp_return_type_deduction 201304L\n#define __cpp_rtti 199711L\n#define __cpp_rvalue_reference 200610L\n#define __cpp_rvalue_references 200610L\n"
-    "#define __cpp_sized_deallocation 201309L\n#define __cpp_static_assert 201411L\n#define __cpp_structured_bindings 201606L\n#define __cpp_template_auto 201606L\n#define __cpp_template_template_args 201611L\n"
-    "#define __cpp_threadsafe_static_init 200806L\n#define __cpp_unicode_characters 200704L\n#define __cpp_unicode_literals 200710L\n#define __cpp_user_defined_literals 200809L\n"
-    "#define __cpp_variable_templates 201304L\n#define __cpp_variadic_templates 200704L\n#define __cpp_variadic_using 201611L\n"
     /* what every C++ file knows without a header */
     "namespace std { typedef decltype(nullptr) nullptr_t; enum class align_val_t : __SIZE_TYPE__; class type_info; }\n"
     "template<template<class T, T...> class S, class T, T N> class __make_integer_seq;\ntemplate<__SIZE_TYPE__ N, class... T> class __type_pack_element;\n"
@@ -52,10 +39,45 @@ static const char RCC_cxxdefs[] =
     "void operator delete(void *, __SIZE_TYPE__) noexcept; void operator delete[](void *, __SIZE_TYPE__) noexcept;\n"
     "void *operator new(__SIZE_TYPE__, std::align_val_t); void *operator new[](__SIZE_TYPE__, std::align_val_t);\n"
     "void operator delete(void *, std::align_val_t) noexcept; void operator delete[](void *, std::align_val_t) noexcept;\n"
-    "void operator delete(void *, __SIZE_TYPE__, std::align_val_t) noexcept; void operator delete[](void *, __SIZE_TYPE__, std::align_val_t) noexcept;\n";
+    "void operator delete(void *, __SIZE_TYPE__, std::align_val_t) noexcept; void operator delete[](void *, __SIZE_TYPE__, std::align_val_t) noexcept;\n#pragma __rxx_begin\n";
+
+/* The feature macros, without __cpp_: first version, name, value. Later
+   lines replace earlier ones. */
+static const struct { short year; const char *def; } RCC_cxxfeat[] = {
+    {1998, "binary_literals 201304L"}, {1998, "exceptions 199711L"}, {1998, "hex_float 201603L"}, {1998, "rtti 199711L"}, {1998, "threadsafe_static_init 200806L"},
+    {2011, "alias_templates 200704L"}, {2011, "attributes 200809L"}, {2011, "constexpr 200704L"}, {2011, "decltype 200707L"}, {2011, "delegating_constructors 200604L"},
+    {2011, "inheriting_constructors 201511L"}, {2011, "initializer_lists 200806L"}, {2011, "lambdas 200907L"}, {2011, "nsdmi 200809L"}, {2011, "range_based_for 200907L"},
+    {2011, "raw_strings 200710L"}, {2011, "ref_qualifiers 200710L"}, {2011, "rvalue_reference 200610L"}, {2011, "rvalue_references 200610L"}, {2011, "static_assert 200410L"},
+    {2011, "unicode_characters 200704L"}, {2011, "unicode_literals 200710L"}, {2011, "user_defined_literals 200809L"}, {2011, "variadic_templates 200704L"},
+    {2014, "aggregate_nsdmi 201304L"}, {2014, "constexpr 201304L"}, {2014, "decltype_auto 201304L"}, {2014, "digit_separators 201309L"}, {2014, "generic_lambdas 201304L"},
+    {2014, "init_captures 201304L"}, {2014, "return_type_deduction 201304L"}, {2014, "sized_deallocation 201309L"}, {2014, "variable_templates 201304L"},
+    {2017, "aggregate_bases 201603L"}, {2017, "aligned_new 201606L"}, {2017, "capture_star_this 201603L"}, {2017, "constexpr 201603L"}, {2017, "deduction_guides 201703L"},
+    {2017, "enumerator_attributes 201411L"}, {2017, "fold_expressions 201603L"}, {2017, "guaranteed_copy_elision 201606L"}, {2017, "if_constexpr 201606L"}, {2017, "inline_variables 201606L"},
+    {2017, "namespace_attributes 201411L"}, {2017, "nested_namespace_definitions 201411L"}, {2017, "noexcept_function_type 201510L"}, {2017, "nontype_template_args 201411L"},
+    {2017, "nontype_template_parameter_auto 201606L"}, {2017, "range_based_for 201603L"}, {2017, "static_assert 201411L"}, {2017, "structured_bindings 201606L"}, {2017, "template_auto 201606L"},
+    {2017, "template_template_args 201611L"}, {2017, "unicode_characters 201411L"}, {2017, "variadic_using 201611L"},
+    {2020, "char8_t 202207L"}, {2020, "concepts 202002L"}, {2020, "conditional_explicit 201806L"}, {2020, "consteval 202211L"}, {2020, "constexpr 202002L"},
+    {2020, "constexpr_dynamic_alloc 201907L"}, {2020, "constexpr_in_decltype 201711L"}, {2020, "constinit 201907L"}, {2020, "designated_initializers 201707L"},
+    {2020, "generic_lambdas 201707L"}, {2020, "aggregate_paren_init 201902L"}, {2020, "deduction_guides 201907L"}, {2020, "init_captures 201803L"},
+    {2020, "nontype_template_args 201911L"}, {2020, "nontype_template_parameter_class 201806L"}, {2020, "impl_coroutine 201902L"}, {2020, "impl_destroying_delete 201806L"}, {2020, "modules 201907L"}, {2023, "implicit_move 202207L"}, {2023, "deduction_guides 202207L"}, {2020, "impl_three_way_comparison 201907L"}, {2020, "using_enum 201907L"},
+    {2023, "auto_cast 202110L"}, {2023, "constexpr 202211L"}, {2023, "explicit_this_parameter 202110L"}, {2023, "if_consteval 202106L"}, {2023, "multidimensional_subscript 202211L"},
+    {2023, "range_based_for 202211L"}, {2023, "size_t_suffix 202011L"}, {2023, "static_call_operator 202207L"}};
 
 /* Predefined macros, added to those of C. */
 static void RCC_xdefs(RCC_State *S, RCC_Buf *b) {
+    static const struct { short year; const char *def; } vs[] = {{1998, "199711L"}, {2003, "199711L"}, {2011, "201103L"}, {2014, "201402L"}, {2017, "201703L"}, {2020, "202002L"}, {2023, "202302L"}};
+    size_t i;
+    for (i = 0; i < sizeof vs / sizeof *vs; i++) if (S->std == vs[i].year) { RCC_puts(S, b, "#define __cplusplus "); RCC_puts(S, b, vs[i].def); RCC_puts(S, b, "\n"); }
+    for (i = 0; i < sizeof RCC_cxxfeat / sizeof *RCC_cxxfeat; i++) {
+        const char *d = RCC_cxxfeat[i].def;
+        if (S->std < RCC_cxxfeat[i].year) continue;
+        RCC_puts(S, b, "#undef __cpp_");
+        RCC_put(S, b, d, strcspn(d, " "));
+        RCC_puts(S, b, "\n#define __cpp_");
+        RCC_puts(S, b, d);
+        RCC_puts(S, b, "\n");
+    }
+    if (S->std >= 2017) RCC_puts(S, b, "#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16\n");
     RCC_puts(S, b, RCC_cxxdefs);
     if (S->os == RCC_LINUX) RCC_puts(S, b, "#define _GNU_SOURCE 1\n");
     if (S->os == RCC_LINUX && S->arch == RCC_ARM64) RCC_puts(S, b, "#define __Float32x4_t struct __rxx_f32x4\n#define __Float64x2_t struct __rxx_f64x2\n"); /* named by glibc's math.h, for functions that we never call */
@@ -76,7 +98,8 @@ static void RCC_xsetup1(RCC_State *S) {
         RCC_Y(y_override, "override"), RCC_Y(y_c, "\"C\""), RCC_Y(y_cxx, "\"C++\""), RCC_Y(y_new, "operator new"), RCC_Y(y_delete, "operator delete"), RCC_Y(y_newa, "operator new[]"),
         RCC_Y(y_deletea, "operator delete[]"), RCC_Y(y_comma, "operator,"), RCC_Y(y_value, "value"), RCC_Y(y_type, "type"), RCC_Y(y_deref, "operator*"),
         RCC_Y(y_tsize, "tuple_size"), RCC_Y(y_telem, "tuple_element"), RCC_Y(y_defer, "__defer"),
-        RCC_Y(y_cplx, "__rxx_complex"), RCC_Y(y_real, "__real__"), RCC_Y(y_imag, "__imag__"), RCC_Y(y_dir, " using")};
+        RCC_Y(y_cplx, "__rxx_complex"), RCC_Y(y_real, "__real__"), RCC_Y(y_imag, "__imag__"), RCC_Y(y_dir, " using"),
+        RCC_Y(y_coawait, "operator co_await"), RCC_Y(y_cotraits, "coroutine_traits"), RCC_Y(y_cohandle, "coroutine_handle")};
 #undef RCC_Y
     size_t i;
     RCC_Type k;
@@ -140,12 +163,15 @@ static void RCC_xunit(RCC_State *S) {
     S->f = NULL;
     RCC_xsetup1(S);
     RCC_xtokens(S);
+    RCC_xmodstart(S, 0);
     while (S->tok.k != RCC_T_EOF) {
         if (S->tok.k == '}') RCC_error(S, S->tok.loc, "unexpected '}'");
         RCC_xdeclaration(S);
         RCC_reset(&S->tmp);
         S->x->serial++;
     }
+    RCC_xdrain(S);
+    RCC_xmodstart(S, 1);
     RCC_xdrain(S);
     RCC_xtypetable(S);
     RCC_xdropfns(S, 0);
@@ -163,7 +189,7 @@ static void RCC_xfree(RCC_State *S) {
     free(x->cfns);
     free(x->fn.flags); free(x->fn.lps); free(x->fn.lcl); free(x->fn.temps);
     RCC_xdropfns(S, 1); free(x->irs); free(x->ety); free(x->ttfix);
-    free(x->toks); free(x->tls); free(x->names); free(x->types); free(x->specs); free(x->pend); free(x->vts); free(x->obj); free(x->memo); free(x->site); free(x->gvars); free(x->order); free((void *)x->ids);
+    free(x->toks); free(x->tls); free(x->names); free(x->types); free(x->specs); free(x->pend); free(x->vts); free(x->obj); free(x->heap); free(x->memo); free(x->site); free(x->gvars); free(x->order); free((void *)x->ids);
     S->replay = S->replayend = NULL;
     if (x->cw) S->t_wchar = x->cw;
     free(x);
@@ -173,7 +199,7 @@ static void RCC_xfree(RCC_State *S) {
 /* ---- options and files ---- */
 
 static int RCC_xiscxx(RCC_State *S, const char *path) {
-    static const char *const ext[] = {".cpp", ".cc", ".cxx", ".C", ".c++", ".hpp", ".hh", ".ii"};
+    static const char *const ext[] = {".cpp", ".cc", ".cxx", ".C", ".c++", ".hpp", ".hh", ".ii", ".cppm", ".ixx"};
     const char *e = strrchr(path, '.');
     size_t i;
     if (S->lang && path[0] != '<') return !strncmp(S->lang, "c++", 3); /* <...> is C of the compiler's own */
@@ -189,6 +215,21 @@ static void RCC_xsourcefile(RCC_State *S, const char *path) {
     S->x = RCC_xrealloc(S, NULL, sizeof *S->x);
     memset(S->x, 0, sizeof *S->x);
     RCC_xkeywords(S, 1);
+    S->x->y_export = RCC_intern(S, "export"); /* needed while tokens are read */
+    S->x->y_module = RCC_intern(S, "module");
+    S->x->y_import = RCC_intern(S, "import");
+    S->std = S->cxxstd ? S->cxxstd : 2017;
+    S->gnu = !S->cxxstrict;
+}
+
+/* What follows -std=c or -std=gnu. */
+static int RCC_xsetstd(RCC_State *S, const char *v, int gnu) {
+    static const struct { char name[5]; short year; } vs[] = {{"++98", 1998}, {"++03", 2003}, {"++11", 2011}, {"++0x", 2011}, {"++14", 2014}, {"++1y", 2014},
+        {"++17", 2017}, {"++1z", 2017}, {"++20", 2020}, {"++2a", 2020}, {"++23", 2023}, {"++2b", 2023}};
+    size_t i;
+    for (i = 0; i < sizeof vs / sizeof *vs; i++)
+        if (!strncmp(v, vs[i].name, 4) && !v[4]) { S->cxxstd = vs[i].year; S->cxxstrict = !gnu; return 0; }
+    return -1;
 }
 
 /* Where the headers of the C++ library are. */

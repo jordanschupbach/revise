@@ -1,0 +1,134 @@
+# Features of C++, in the format of c.txt
+long long | 11 | - | y | long long x;
+variadic macro | 11 | - | y | #define F(a, ...) g(a, __VA_ARGS__)\nint x;
+trailing comma in enum | 11 | - | y | enum E { A, B, };
+auto variable | 11 | - | n | auto x = 1;
+auto as storage class | 98 | 03 | n | int f() { auto int x = 1; return x; }
+decltype | 11 | - | n | int a; decltype(a) b;
+nullptr | 11 | - | n | int *p = nullptr;
+constexpr | 11 | - | n | constexpr int n = 4; int a[n];
+static_assert | 11 | - | n | static_assert(true, "x");
+alignas | 11 | - | n | alignas(8) char b[8]; int n = alignof(int);
+thread_local | 11 | - | n | thread_local int x;
+char16_t | 11 | - | n | char16_t c = u'x'; const char32_t *s = U"y";
+u8 string | 11 | 17 | n | const char *s = u8"x";
+raw string | 11 | - | n | const char *s = R"(a\nb)";
+user-defined literal | 11 | - | n | int operator""_x(unsigned long long v) { return v; } int y = 3_x;
+rvalue reference | 11 | - | n | void f(int &&x);
+range-based for | 11 | - | n | int f() { int a[3] = {1, 2, 3}, s = 0; for (int x : a) s += x; return s; }
+lambda | 11 | - | n | int f() { return [](int x) { return x; }(1); }
+variadic template | 11 | - | n | template <class... T> void f(T... t); 
+alias template | 11 | - | n | template <class T> using P = T *; P<int> p;
+alias declaration | 11 | - | n | using I = int; I i;
+defaulted function | 11 | - | n | struct A { A() = default; };
+deleted function | 11 | - | n | struct A { A(const A &) = delete; };
+override | 11 | - | n | struct A { virtual void f(); }; struct B : A { void f() override; };
+final | 11 | - | n | struct A final { virtual void f(); };
+scoped enum | 11 | - | n | enum class E { A }; E e = E::A;
+enum type | 11 | - | n | enum E : char { A }; E e;
+opaque enum | 11 | - | n | enum E : int; E *p;
+qualified enumerator | 11 | - | n | enum E { A }; int x = E::A;
+member initializer | 11 | - | n | struct A { int x = 1; }; A a;
+delegating constructor | 11 | - | n | struct A { A(int); A() : A(1) {} }; A a;
+inherited constructors | 11 | - | n | struct A { A(int); }; struct B : A { using A::A; }; B b(1);
+braces around a value | 11 | - | n | struct A { A(int, int); }; A a{1, 2}; int x{3};
+braces in a member initializer | 11 | - | n | struct A { int x; A() : x{1} {} }; A a;
+noexcept | 11 | - | n | void f() noexcept; bool b = noexcept(f());
+attributes | 11 | - | n | [[noreturn]] void f();
+explicit conversion | 11 | - | n | struct A { explicit operator bool() const; };
+inline namespace | 11 | - | n | inline namespace N { int x; }
+>> closing templates | 11 | - | n | template <class T> struct A {}; A<A<int>> a;
+ref-qualifier | 11 | - | n | struct A { void f() &; void f() &&; };
+trailing return type | 11 | - | n | auto f() -> int;
+default argument of a function template | 11 | - | n | template <class T = int> void f(); 
+extern template | 11 | - | y | template <class T> struct A { void f() {} }; extern template struct A<int>;
+unrestricted union | 11 | - | n | struct A { A(); }; union U { int x; A a; U(); };
+extended friend | 11 | - | n | struct A; typedef A B; struct C { friend B; };
+sizeof member | 11 | - | n | struct A { int x; }; int n = sizeof(A::x);
+exported template | 98 | 03 | n | export template <class T> void f(T);
+generic lambda | 14 | - | n | auto l = [](auto x) { return x; }; int y = l(1);
+init capture | 14 | - | n | int f() { return [x = 1] { return x; }(); }
+deduced return type | 14 | - | n | auto f() { return 1; }
+decltype(auto) | 14 | - | n | int a; decltype(auto) b = (a);
+variable template | 14 | - | n | template <class T> int v = 1; int y = v<int>;
+loop in constexpr function | 14 | - | n | constexpr int f(int n) { int s = 0; for (int i = 0; i < n; i++) s += i; return s; }
+binary number | 14 | - | y | int x = 0b101;
+digit separator | 14 | - | n | int x = 1'000;
+aggregate with member initializer | 14 | - | n | struct A { int x = 1, y; }; A a = {1, 2};
+if constexpr | 17 | - | n | int f() { if constexpr (true) return 1; else return 2; }
+if with initializer | 17 | - | n | int f() { if (int x = 1; x) return x; return 0; }
+structured binding | 17 | - | n | struct A { int x, y; }; int f(A a) { auto [x, y] = a; return x + y; }
+fold expression | 17 | - | n | template <class... T> int f(T... t) { return (t + ...); } int x = f(1, 2);
+inline variable | 17 | - | n | inline int x = 1;
+nested namespace | 17 | - | n | namespace A::B { int x; }
+class template argument deduction | 17 | - | n | template <class T> struct A { A(T); }; A a(1);
+template parameter auto | 17 | - | n | template <auto N> struct A {}; A<1> a;
+capture of *this | 17 | - | n | struct A { int x; int f() { return [*this] { return x; }(); } }; int y = A{1}.f();
+using with a pack | 17 | - | n | struct B { void f(); }; template <class... T> struct A : T... { using T::f...; }; A<B> a;
+u8 character | 17 | - | n | auto c = u8'a';
+static_assert without message | 17 | - | n | static_assert(true);
+hexadecimal float | 17 | - | y | double d = 0x1.8p3;
+aggregate with a base | 17 | - | n | struct A { int x; }; struct B : A { int y; }; B b = {{1}, 2};
+typename in template template | 17 | - | n | template <template <class> typename T> struct A;
+attribute using | 17 | - | n | [[using gnu: noinline]] void f();
+register | 98 | 14 | y | int f() { register int x = 1; return x; }
+access declaration | 98 | 03 | y | struct A { int x; }; struct B : A { A::x; };
+++ on bool | 98 | 14 | n | void f(bool b) { b++; }
+exception specification | 98 | 14 | n | void f() throw(int);
+throw() | 98 | 17 | y | void f() throw();
+trigraph | 98 | 14 | - | int a??(3??);
+concept | 20 | - | n | template <class T> concept C = sizeof(T) == 4; template <C T> void f(T); 
+requires | 20 | - | n | template <class T> requires (sizeof(T) > 1) void f(T); 
+requires expression | 20 | - | n | template <class T> constexpr bool v = requires(T t) { t + 1; }; int x[v<int>];
+auto parameter | 20 | - | n | int f(auto x) { return x; } int y = f(1);
+<=> | 20 | - | n | #include <compare>\nstruct A { int x; auto operator<=>(const A &) const = default; }; bool b = A{1} < A{2};
+defaulted == | 20 | - | n | struct A { int x; bool operator==(const A &) const = default; }; bool b = A{1} == A{2};
+co_return | 20 | - | n | #include <coroutine>\nstruct T { struct promise_type { T get_return_object() { return {}; } std::suspend_never initial_suspend() { return {}; } std::suspend_never final_suspend() noexcept { return {}; } void return_void() {} void unhandled_exception() {} }; }; T f() { co_return; }
+consteval | 20 | - | n | consteval int f() { return 1; } int x = f();
+constinit | 20 | - | n | constinit int x = 3;
+char8_t | 20 | - | n | const char8_t *p = u8"a";
+designated initializer | 20 | - | y | struct A { int a, b; }; A x = {.a = 1, .b = 2};
+range for with initializer | 20 | - | n | int f() { int s = 0; for (int a[2] = {1, 2}; int x : a) s += x; return s; }
+lambda with template parameters | 20 | - | n | auto l = []<class T>(T t) { return t; }; int x = l(1);
+default constructed lambda | 20 | - | n | auto l = [] { return 1; }; decltype(l) m;
+lambda in decltype | 20 | - | n | decltype([] { return 1; }) l;
+class template argument | 20 | - | n | struct A { int x; }; template <A a> int f() { return a.x; } int y = f<A{3}>();
+floating template argument | 20 | - | n | template <double d> int f() { return (int)d; } int y = f<3.5>();
+string literal operator template | 20 | - | n | template <unsigned N> struct S { char c[N]; constexpr S(const char (&s)[N]) { for (unsigned i = 0; i < N; i++) c[i] = s[i]; } }; template <S s> int operator""_n() { return s.c[0]; } int y = "ab"_n;
+deduction from an aggregate | 20 | - | n | template <class T> struct A { T a, b; }; A x{1, 2};
+deduction from an alias | 20 | - | n | template <class T> struct A { A(T) {} }; template <class T> using B = A<T>; B x(1);
+using enum | 20 | - | n | enum class E { A }; int f() { using enum E; return (int)A; }
+class as template argument | 20 | - | n | struct P { int x; }; template <P p> struct A {}; A<P{3}> a;
+floating template argument | 20 | - | n | template <double D> struct A {}; A<1.5> a;
+aggregate in parentheses | 20 | - | n | struct A { int a, b; }; A x(1, 2);
+conditional explicit | 20 | - | n | struct A { explicit(true) A(int); };
+bit-field initializer | 20 | - | n | struct A { int x : 3 = 1; };
+pack in init capture | 20 | - | n | template <class... T> auto f(T... t) { return [... x = t] { return sizeof...(x); }(); } int y = f(1, 2);
+nested inline namespace | 20 | - | n | namespace A::inline B { int x; }
+typename not needed | 20 | - | n | struct B { typedef int type; }; template <class T> struct A { T::type x; }; A<B> a;
+new in constexpr | 20 | - | n | constexpr int f() { int *p = new int(3); int r = *p; delete p; return r; } static_assert(f() == 3);
+virtual constexpr | 20 | - | n | struct A { constexpr virtual int f() const { return 1; } }; constexpr A a; static_assert(a.f() == 1);
+try in constexpr | 20 | - | n | constexpr int f() { try { return 1; } catch (...) { return 2; } } static_assert(f() == 1);
+__VA_OPT__ | 20 | - | y | #define F(a, ...) g(a __VA_OPT__(,) __VA_ARGS__)\nint g(int); int x = F(1);
+[=, this] | 20 | - | n | struct A { int x; int f() { return [=, this] { return x; }(); } }; int y = A{1}.f();
+array size from new | 11 | - | n | int *p = new int[]{1, 2, 3};
+if consteval | 23 | - | n | constexpr int f() { if consteval { return 1; } else { return 2; } } int x = f();
+this parameter | 23 | - | n | struct A { int x; int f(this A const &s) { return s.x; } }; int y = A{1}.f();
+subscript with two arguments | 23 | - | n | struct A { int operator[](int a, int b) const { return a + b; } }; int y = A{}[1, 2];
+static operator() | 23 | - | n | struct A { static int operator()(int x) { return x; } }; int y = A{}(1);
+static operator[] | 23 | - | n | struct A { static int operator[](int x) { return x; } }; int y = A{}[1];
+static lambda | 23 | - | n | auto l = [](int x) static { return x; };
+auto{x} | 23 | - | n | int f(int x) { return auto{x}; }
+size_t suffix | 23 | - | n | auto x = 1uz;
+auto(x) | 23 | - | n | int f(int x) { return auto(x); }
+#elifdef | 23 | - | y | #if 0\n#elifndef X\nint x;\n#endif
+#warning | 23 | - | y | #warning text\nint x;
+label at the end | 23 | - | y | void f() { goto x; x: }
+alias in for | 23 | - | n | int f() { int a[2] = {1, 2}, s = 0; for (using T = int; T x : a) s += x; return s; }
+lambda without () | 23 | - | n | auto l = [] mutable { return 1; };
+static in constexpr function | 23 | - | n | constexpr int f() { static const int x = 1; return x; }
+assume | 11 | - | n | void f(int x) { [[assume(x > 0)]]; }
+delimited escape | 23 | - | n | const char *s = "\\x{41}";
+!named character | 23 | - | n | const char16_t *s = u"\\N{LATIN SMALL LETTER A}";
+modules | 20 | - | n | module;\nexport module m; export int f() { return 1; }
+constinit thread_local | 20 | - | n | constinit thread_local int t = 5; int f() { return t; }

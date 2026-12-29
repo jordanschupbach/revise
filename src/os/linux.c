@@ -766,6 +766,7 @@ static void RCC_elf_exe(RCC_State *S, const char *path) {
 /* The C runtime's startup files and the libraries every program needs. */
 static void RCC_libinit(RCC_State *S, int exe) {
     int i;
+    RCC_runtime(S);
     if (S->nostdlib) return;
     if (exe && !S->shared) RCC_loadreq(S, S->pie ? "Scrt1.o" : "crt1.o");
     RCC_loadreq(S, "crti.o");

@@ -601,6 +601,7 @@ static void RCC_macho_exe(RCC_State *S, const char *path) {
     RCC_Export *v;
     S->pie = 1;
     for (p = path; *p; p++) if (*p == '/') id = p + 1;
+    RCC_runtime(S);
     if (!S->nostdlib) { RCC_EXT_LIBS(S) RCC_loadopt(S, "libSystem.tbd"); }
     RCC_commons(S);
     RCC_tlvs(S);

@@ -8,6 +8,13 @@ static void RCC_die(RCC_State *S, const char *msg) {
     abort();
 }
 
+/* Is the stack nearly full? What nests in the source nests in the compiler, too. */
+static int RCC_deep(const RCC_State *S) {
+    char here;
+    uintptr_t a = (uintptr_t)&here;
+    return (a > S->stack ? a - S->stack : S->stack - a) > RCC_STACK;
+}
+
 static void *RCC_xrealloc(RCC_State *S, void *p, size_t n) {
     p = realloc(p, n);
     if (!p) RCC_die(S, RCC_PROG ": out of memory");
@@ -226,11 +233,20 @@ static void RCC_report(RCC_State *S, uint32_t loc, const char *kind, const char 
     else fprintf(stderr, "%s\n", m);
 }
 
+static void RCC_reportf(RCC_State *S, uint32_t loc, const char *kind, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    RCC_report(S, loc, kind, fmt, ap);
+    va_end(ap);
+}
+
 static void RCC_error(RCC_State *S, uint32_t loc, const char *fmt, ...) {
     va_list ap;
+    int y = loc == S->tok.loc && (S->tok.k == RCC_T_ID || S->tok.k == RCC_K___rcc_later) ? S->tok.u.id->later : 0;
     RCC_EXT_ERROR(S);
     va_start(ap, fmt);
-    RCC_report(S, loc, "error", fmt, ap);
+    if (y) RCC_reportf(S, loc, "error", "'%s' needs -std=c%s%02d or later", S->tok.u.id->name, RCC_CXX(S) ? "++" : "", y % 100);
+    else RCC_report(S, loc, "error", fmt, ap);
     va_end(ap);
     S->nerrors++;
     if (S->err) longjmp(*S->err, 1);
@@ -245,6 +261,25 @@ static void RCC_warn(RCC_State *S, uint32_t loc, const char *fmt, ...) {
     va_end(ap);
     S->nwarn++;
     if (S->werror) S->nerrors++;
+}
+
+static void RCC_pututf8(RCC_State *S, RCC_Buf *b, uint32_t c) {
+    int n = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+    RCC_putint(S, b, n ? ((0xf0u << (3 - n)) & 0xff) | c >> 6 * n : c, 1);
+    while (n--) RCC_putint(S, b, 0x80 | (c >> 6 * n & 63), 1);
+}
+
+/* Is this in a system header, or from a macro of one? */
+static int RCC_insys(RCC_State *S, uint32_t loc) {
+    RCC_File *f = RCC_file_at(S, loc);
+    return !f || f->sys || (S->tok.fl & RCC_F_SYS && S->tok.loc == loc);
+}
+
+/* Refuses what version c of C, or cxx of C++, introduced if an older one is in
+   use. ext: GCC had it as an extension before, so the GNU modes allow it. */
+static void RCC_since(RCC_State *S, uint32_t loc, int c, int cxx, int ext, const char *what) {
+    int y = RCC_CXX(S) ? cxx : c;
+    if (S->std < y && !(ext && S->gnu) && !RCC_insys(S, loc)) RCC_error(S, loc, "%s needs -std=c%s%02d or later", what, RCC_CXX(S) ? "++" : "", y % 100);
 }
 
 /* Reads a whole file into malloc'd memory with a trailing NUL. */

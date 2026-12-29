@@ -42,8 +42,20 @@ static int RCC_tobool(RCC_State *S, int v) {
 
 static int RCC_libcall(RCC_State *S, const char *name, int retty, int a, int b);
 
+/* Brings a value into the range of the _BitInt type t, or does nothing for other types. */
+static int RCC_bitwrap(RCC_State *S, int v, const RCC_Type *t) {
+    int ty, w;
+    if (!t->bits) return v;
+    ty = t->bits > 32 ? RCC_I64 : RCC_I32;
+    w = (ty == RCC_I64 ? 64 : 32) - t->bits;
+    if (!w) return v;
+    if (RCC_isunsigned(S, t)) return RCC_bin(S, RCC_AND, ty, v, RCC_iconst(S, ty, (int64_t)(~(uint64_t)0 >> (64 - t->bits))));
+    return RCC_bin(S, RCC_SAR, ty, RCC_bin(S, RCC_SHL, ty, v, RCC_iconst(S, RCC_I32, w)), RCC_iconst(S, RCC_I32, w));
+}
+
 static int RCC_convert(RCC_State *S, int v, const RCC_Type *from, const RCC_Type *to) {
     int mf, mt, tf, tt, u;
+    if (to->bits) return RCC_bitwrap(S, RCC_convert(S, v, from, RCC_bitbase(S, to)), to);
     if (to->kind == RCC_VOID) return 0;
     if (to->kind == RCC_BOOL) return from->kind == RCC_BOOL ? v : RCC_tobool(S, v);
     mf = RCC_memty(S, from);
@@ -95,7 +107,7 @@ static int RCC_genload(RCC_State *S, RCC_Adr a, const RCC_Type *t) {
     int mt, v, w, ty;
     if (t->kind >= RCC_ARRAY) return RCC_adrval(S, a);
     mt = RCC_memty(S, t);
-    if (!a.bf) return RCC_load(S, mt, a.v, a.off, a.vol);
+    if (!a.bf) return RCC_bitwrap(S, RCC_load(S, mt, a.v, a.off, a.vol), t);
     ty = RCC_valty(mt);
     w = ty == RCC_I64 ? 64 : 32;
     if (a.bf->bitw == RCC_sizeof(S, t) * 8) return RCC_load(S, mt, a.v, a.off, a.vol);
@@ -337,22 +349,32 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
     if (slot) return RCC_isrec(ret) ? RCC_slotaddr(S, slot) : RCC_load(S, RCC_memty(S, ret), RCC_slotaddr(S, slot), 0, 0);
     /* small results may have garbage in their upper bits */
     if (RCC_isint(ret) && RCC_sizeof(S, ret) < 4) v = RCC_intext(S, v, RCC_memty(S, ret));
-    return v;
+    return RCC_bitwrap(S, v, ret);
 }
 
 static int RCC_libsym(RCC_State *S, const char *name);
 
-static int RCC_libcall(RCC_State *S, const char *name, int retty, int a, int b) {
-    RCC_GArg g[2];
+static const uint8_t RCC_irkinds[] = {RCC_VOID, 0, 0, 0, 0, RCC_INT, 0, RCC_LLONG, RCC_FLOAT, RCC_DOUBLE, RCC_LDOUBLE};
+
+/* Calls a function of the library with n values, at most 6. */
+static int RCC_libcalln(RCC_State *S, const char *name, int ret, const int *v, int n) {
+    RCC_GArg g[6];
     RCC_PassState ps = {0, 0, 0};
-    static const uint8_t kinds[] = {RCC_VOID, 0, 0, 0, 0, RCC_INT, 0, RCC_LLONG, RCC_FLOAT, RCC_DOUBLE, RCC_LDOUBLE};
-    int i, n = b ? 2 : 1;
+    int i;
     for (i = 0; i < n; i++) {
-        g[i].v = i ? b : a;
-        g[i].ty = &S->types[kinds[RCC_I(g[i].v)->ty]];
+        g[i].v = v[i];
+        g[i].ty = &S->types[RCC_irkinds[RCC_I(v[i])->ty]];
         RCC_pass(S, g[i].ty, 0, &ps, &g[i].p);
     }
-    return RCC_docall(S, RCC_symaddr(S, RCC_libsym(S, name), 0), &S->types[kinds[retty]], 0, g, n, &ps, 0);
+    if (S->os == RCC_WINDOWS && ps.stk < 32) ps.stk = 32;
+    return RCC_docall(S, RCC_symaddr(S, RCC_libsym(S, name), 0), &S->types[ret], 0, g, n, &ps, 0);
+}
+
+static int RCC_libcall(RCC_State *S, const char *name, int retty, int a, int b) {
+    int v[2];
+    v[0] = a;
+    v[1] = b;
+    return RCC_libcalln(S, name, RCC_irkinds[retty], v, b ? 2 : 1);
 }
 
 static int RCC_try_inline(RCC_State *S, RCC_Decl *d, RCC_GArg *g, int n, RCC_Type *ret, int *res);
@@ -604,10 +626,15 @@ static int RCC_gensel(RCC_State *S, RCC_Node *n) {
 }
 
 static int RCC_genbuiltin(RCC_State *S, RCC_Node *n);
+static int RCC_genatomic(RCC_State *S, RCC_Node *n);
+static int RCC_atomload(RCC_State *S, int p, const RCC_Type *t);
+static void RCC_atomstore(RCC_State *S, int p, const RCC_Type *t, int v, int weak);
+static int RCC_atomasg(RCC_State *S, RCC_Node *n, int p);
 
 static int RCC_gen(RCC_State *S, RCC_Node *n) {
     RCC_Adr a;
     int v;
+    if (RCC_deep(S)) RCC_error(S, n->loc, "too deeply nested");
     switch (n->op) {
     case RCC_N_CONST: return RCC_iconst(S, RCC_irty(S, n->ty), n->u.i);
     case RCC_N_FCONST: return RCC_fconst(S, n->ty, *n->u.f);
@@ -615,6 +642,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
         RCC_EXT_LOAD(S, n)
         a = RCC_genaddr(S, n);
         if (n->ty->kind == RCC_VOID) return 0;
+        if (n->ty->quals & RCC_ATOMIC && n->ty->kind != RCC_ARRAY) return RCC_atomload(S, RCC_adrval(S, a), n->ty->uq);
         return RCC_genload(S, a, n->ty);
     case RCC_N_ADDR: return RCC_adrval(S, RCC_genaddr(S, n->a));
     case RCC_N_CALL: return RCC_gencall(S, n);
@@ -625,6 +653,11 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
             return RCC_bin(S, RCC_NE, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, v, RCC_leaf(S, RCC_FCONST, RCC_LD, 0, 0)), RCC_iconst(S, RCC_I32, 0));
         return RCC_convert(S, v, n->a->ty->kind >= RCC_ARRAY ? S->t_voidp : n->a->ty, n->ty);
     case RCC_N_ASSIGN:
+        if (n->a->ty->quals & RCC_ATOMIC) {
+            v = RCC_gen(S, n->b);
+            RCC_atomstore(S, RCC_adrval(S, RCC_genaddr(S, n->a)), n->ty->uq, v, 0);
+            return v;
+        }
         if (RCC_isrec(n->ty)) {
             v = RCC_gen(S, n->b);
             a = RCC_genaddr(S, n->a);
@@ -637,6 +670,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
     case RCC_N_ASGOP: case RCC_N_POSTOP: { /* c is the N_TMP node inside b */
         int old;
         a = RCC_genaddr(S, n->a);
+        if (n->a->ty->quals & RCC_ATOMIC) return RCC_atomasg(S, n, RCC_adrval(S, a));
         n->c->u.r.val = 0;
         n->c->a = RCC_alloc(S, &S->tmp, sizeof a); /* holds an RCC_Adr, not a node */
         memcpy(n->c->a, &a, sizeof a);
@@ -660,6 +694,14 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
             return RCC_bin(S, RCC_EQ, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, v, RCC_leaf(S, RCC_FCONST, RCC_LD, 0, 0)), RCC_iconst(S, RCC_I32, 0));
         return RCC_bin(S, RCC_EQ, RCC_I32, RCC_tobool(S, v), RCC_iconst(S, RCC_I32, 0));
     case RCC_N_COMMA: RCC_gen(S, n->a); return RCC_gen(S, n->b);
+    case RCC_N_CPLX: {
+        int64_t sz = RCC_sizeof(S, n->a->ty);
+        int re = RCC_gen(S, n->a), im = RCC_gen(S, n->b), mt = RCC_memty(S, n->ty->base);
+        v = RCC_slotaddr(S, RCC_newslot(S, RCC_ALIGN(2 * sz, (int64_t)8), sz < 8 ? 8 : (int)sz));
+        RCC_store(S, mt, v, 0, re, 0);
+        RCC_store(S, mt, v, sz, im, 0);
+        return v;
+    }
     case RCC_N_REGION:
         RCC_enter_region(S, n);
         return n->a ? RCC_gen(S, n->a) : 0;
@@ -677,6 +719,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
     case RCC_N_VLASIZE: return RCC_load(S, RCC_I64, RCC_slotaddr(S, (int)n->u.i), 0, 0);
     case RCC_N_LABEL: return RCC_op(S, RCC_LABELADDR, RCC_I64, 0, 0, n->u.i);
     case RCC_N_BUILTIN: return RCC_genbuiltin(S, n);
+    case RCC_N_ATOMIC: return RCC_genatomic(S, n);
     case RCC_NEG: case RCC_NOT: return RCC_un(S, n->op, RCC_irty(S, n->ty), RCC_gen(S, n->a));
     case RCC_FNEG:
         v = RCC_gen(S, n->a);

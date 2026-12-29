@@ -288,6 +288,7 @@ static void RCC_a64br(RCC_State *S, RCC_Ins *i, int t, int e, int next) {
 
 static uint64_t RCC_a64clobbers(RCC_State *S, RCC_Ins *i) {
     if (i->op == RCC_CALL) return ~S->A->callee;
+    if (i->op == RCC_ATOM) return 3 << 14;
     return i->op == RCC_TLSADDR && S->os == RCC_MACOS ? 1 : 0; /* the access function returns in x0 */
 }
 
@@ -403,6 +404,14 @@ static void RCC_a64block(RCC_State *S, RCC_Ins *i) {
         o += 1 << lg;
         if (o >= n) return;
     }
+}
+
+/* A register other than x14 and x15 that holds v: maybe s. */
+static int RCC_a64to(RCC_State *S, int v, int s) {
+    int r = RCC_src(S, v, s);
+    if (r >> 1 != 7) return r;
+    RCC_a64mov(S, RCC_I(v)->ty, s, r);
+    return s;
 }
 
 static void RCC_a64ins(RCC_State *S, int v, int next) {
@@ -599,6 +608,33 @@ static void RCC_a64ins(RCC_State *S, int v, int next) {
         return;
     case RCC_SETSP: RCC_aaddi(S, 1, RCC_SP, RCC_src(S, i->a, RCC_X16), 0, RCC_X17); return;
     case RCC_TRAP: RCC_a(S, 0xd4200020); return;
+    case RCC_ATOM: {
+        int b, k = 2, lg = RCC_alg(i->mt);
+        uint32_t sz = (uint32_t)lg << 30, p = (uint32_t)RCC_a64to(S, i->a, RCC_X16) << 5;
+        if (i->imm == RCC_AT_LOAD) {
+            d = S->loc[v] >= 0 && S->loc[v] != RCC_NOLOC ? S->loc[v] : RCC_X16;
+            RCC_a(S, 0x08dffc00 | sz | p | (uint32_t)d);
+            if (S->loc[v] != RCC_NOLOC) RCC_done(S, v, d);
+            return;
+        }
+        b = RCC_a64to(S, i->b, RCC_X30);
+        if (i->imm == RCC_AT_STORE) { RCC_a(S, 0x089ffc00 | sz | p | (uint32_t)b); return; }
+        r = i->imm == RCC_AT_CAS ? RCC_a64to(S, i->c, RCC_X17) : 0;
+        RCC_a(S, 0x085ffc00 | sz | p | 15); /* ldaxr */
+        if (i->imm == RCC_AT_CAS) {
+            RCC_a(S, (lg == 3 ? 0xeb0001ff : lg == 2 ? 0x6b0001ff : lg ? 0x6b2021ff : 0x6b2001ff) | (uint32_t)r << 16);
+            RCC_a(S, 0x54000061); /* b.ne past the end */
+            k = 4;
+        } else if (i->imm == RCC_AT_ADD) {
+            RCC_a(S, (lg == 3 ? 0x8b0001f1 : 0x0b0001f1) | (uint32_t)b << 16); /* add x17, x15, b */
+            b = RCC_X17;
+            k = 3;
+        }
+        RCC_a(S, 0x080efc00 | sz | p | (uint32_t)b); /* stlxr w14 */
+        RCC_a(S, 0x3500000e | ((0u - (uint32_t)k) & 0x7ffff) << 5); /* cbnz w14 */
+        if (S->loc[v] != RCC_NOLOC) RCC_done(S, v, 15);
+        return;
+    }
     case RCC_FENCE: if (!i->imm) RCC_a(S, 0xd5033bbf); return;
     case RCC_RET: {
         RCC_Mv mv[4];
@@ -609,7 +645,7 @@ static void RCC_a64ins(RCC_State *S, int v, int next) {
         RCC_a64saves(S, 1);
         RCC_a(S, 0x910003bf); /* mov sp, x29 */
         RCC_a(S, 0xa8c17bfd); /* ldp x29, x30, [sp], 16 */
-        RCC_a(S, 0xd65f03c0);
+        RCC_a(S, i->fl & RCC_TAIL ? 0xd61f0120 : 0xd65f03c0); /* br x9, or ret */
         return;
     }
     case RCC_IGOTO: RCC_a3(S, 0xd61f0000, 0, 0, RCC_src(S, i->a, RCC_X16), 0); return;

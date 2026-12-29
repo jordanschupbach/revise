@@ -75,6 +75,10 @@ static RCC_Type *RCC_qualify(RCC_State *S, RCC_Type *t, int q) {
     *n = *t;
     n->ptr = NULL;
     n->quals |= (uint8_t)q;
+    if (q & RCC_ATOMIC && RCC_complete(t)) { /* one instruction needs them aligned */
+        int64_t z = RCC_sizeof(S, t);
+        if (z <= 16 && !(z & (z - 1)) && z > RCC_alignof(S, t)) n->align = (int)z;
+    }
     return n;
 }
 
@@ -83,24 +87,50 @@ static int RCC_quals(const RCC_Type *t) {
     return t->quals;
 }
 
+static int RCC_same(const RCC_Type *a, const RCC_Type *b, int q);
+
+/* C23: do these definitions of the same tag say the same? */
+static int RCC_samerec(RCC_Rec *a, RCC_Rec *b, int inside) {
+    RCC_Field *x = a->fields, *y = b->fields;
+    if (a->tag != b->tag || !(a->tag || inside)) return 0;
+    if (a->busy || !a->complete || !b->complete) return 1;
+    if (a->size != b->size || a->align != b->align) return 0;
+    a->busy = 1;
+    while (x && y && x->name == y->name && x->bitw == y->bitw && x->off == y->off &&
+           (RCC_isrec(x->ty) && x->ty->kind == y->ty->kind && x->ty->quals == y->ty->quals ? x->ty->rec == y->ty->rec || RCC_samerec(x->ty->rec, y->ty->rec, 1) : RCC_same(x->ty, y->ty, 1))) { x = x->next; y = y->next; }
+    a->busy = 0;
+    return !x && !y;
+}
+
 /* Compatible types, ignoring top-level qualifiers unless q is set. */
 static int RCC_same(const RCC_Type *a, const RCC_Type *b, int q) {
     RCC_Field *x, *y;
     if (a == b) return 1;
     if (a->kind != b->kind || (q && a->quals != b->quals)) return 0;
     switch (a->kind) {
-    case RCC_PTR: return RCC_same(a->base, b->base, 1);
+    case RCC_PTR: return a->isenum == b->isenum && RCC_same(a->base, b->base, 1);
     case RCC_ARRAY: return RCC_same(a->base, b->base, q) && (a->len == b->len || a->len < 0 || b->len < 0);
-    case RCC_STRUCT: case RCC_UNION: return a->rec == b->rec;
+    case RCC_STRUCT: case RCC_UNION: return a->rec == b->rec || (a->rec->open && RCC_samerec(a->rec, b->rec, 0));
     case RCC_FUNC:
         if (!RCC_same(a->base, b->base, 0)) return 0;
         if (a->oldstyle || b->oldstyle) return 1;
         for (x = a->params, y = b->params; x && y; x = x->next, y = y->next)
             if (!RCC_same(x->ty, y->ty, 0)) return 0;
         return !x && !y && a->variadic == b->variadic;
-    default: return 1;
+    default: return a->bits == b->bits;
     }
 }
+
+static RCC_Type *RCC_bitint(RCC_State *S, int64_t bits, int uns, uint32_t loc) {
+    RCC_Type *t;
+    if (bits < 2 - uns || bits > 64) RCC_error(S, loc, "_BitInt has a width from %d to 64", 2 - uns);
+    t = RCC_newtype(S, (bits <= 8 ? RCC_SCHAR : bits <= 16 ? RCC_SHORT : bits <= 32 ? RCC_INT : RCC_LLONG) + uns, NULL);
+    t->bits = (uint8_t)bits;
+    return t;
+}
+
+/* The ordinary type that arithmetic on a _BitInt is done in. */
+static RCC_Type *RCC_bitbase(RCC_State *S, const RCC_Type *t) { return &S->types[(t->bits > 32 ? RCC_LLONG : RCC_INT) + RCC_isunsigned(S, t)]; }
 
 /* The IR type used to load, store and pass a scalar. */
 static int RCC_memty(RCC_State *S, const RCC_Type *t) {
@@ -376,10 +406,11 @@ static void RCC_passret(RCC_State *S, const RCC_Type *t, RCC_Pass *p) {
     }
     if (t->rec->byref) { memset(p, 0, sizeof *p); p->stack = -1; p->ref = 1; return; }
     mt = 0;
-    if (x64 && S->os != RCC_WINDOWS && RCC_hfa(S, t, &mt) == 1 && mt == RCC_LD) { /* only a long double inside */
+    if (x64 && S->os != RCC_WINDOWS && RCC_hfa(S, t, &mt) == 1 + t->cplx && mt == RCC_LD) { /* only a long double inside, or a complex one */
         memset(p, 0, sizeof *p);
         p->stack = -1;
         RCC_piece(p, -2, mt, 0);
+        if (t->cplx) RCC_piece(p, -2, mt, 16);
         return;
     }
     RCC_pass(S, t, 0, &s, p);

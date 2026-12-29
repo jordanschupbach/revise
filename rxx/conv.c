@@ -4,7 +4,7 @@
    that it follows from the operation. */
 
 
-enum { RCC_I_DIRECT = 1, RCC_I_LIST = 2, RCC_I_NOUSER = 4, RCC_I_NONARROW = 8, RCC_I_NARROWOK = 16, RCC_I_CAST = 32, RCC_I_NOEXPL = 64, RCC_I_THIS = 128, RCC_I_ENUMOP = 256 };
+enum { RCC_I_DIRECT = 1, RCC_I_LIST = 2, RCC_I_NOUSER = 4, RCC_I_NONARROW = 8, RCC_I_NARROWOK = 16, RCC_I_CAST = 32, RCC_I_NOEXPL = 64, RCC_I_THIS = 128, RCC_I_ENUMOP = 256, RCC_I_OPER = 512 };
 
 static int RCC_xvc(const RCC_Node *n) {
     if (n->sub2) return n->sub2;
@@ -406,6 +406,7 @@ static void RCC_xicsbrace(RCC_State *S, RCC_Node *n, RCC_Type *t, int fl, RCC_Ic
         }
         *c = w;
         c->listinit = 1;
+        if (u->kind == RCC_ARRAY) { c->listinit = 2; c->refk = t->ref; c->rt = t->ref ? t->base : u; c->dist = u->len < 0 ? k : (int)u->len; c->derived = 0; }
         return;
     }
     if (RCC_xisclass(u)) {
@@ -548,9 +549,11 @@ static int RCC_xicscmp(RCC_State *S, const RCC_Ics *a, const RCC_Ics *b) {
     RCC_Path w;
     if (a->rank != b->rank) return a->rank < b->rank ? -1 : 1;
     if (a->rank == RCC_CV_NO || a->rank == RCC_CV_DOTS) return 0;
-    if (a->listinit && b->listinit && a->rank < RCC_CV_USER && a->refk && b->refk && a->rt->kind == RCC_ARRAY && b->rt->kind == RCC_ARRAY && a->rt->base == b->rt->base && a->rt->len != b->rt->len)
-        return a->rt->len >= 0 && (b->rt->len < 0 || a->rt->len < b->rt->len) ? -1 : 1;
-    if (a->listinit != b->listinit) return a->listinit ? -1 : 1;
+    if (a->listinit == 2 && b->listinit == 2 && a->rt && b->rt && a->rt->base->uq == b->rt->base->uq) { /* arrays: the one with fewer elements, then the one that says how many */
+        if (a->dist != b->dist) return a->dist < b->dist ? -1 : 1;
+        if ((a->rt->len < 0) != (b->rt->len < 0)) return b->rt->len < 0 ? -1 : 1;
+    }
+    if ((a->listinit == 1) != (b->listinit == 1)) return a->listinit == 1 ? -1 : 1;
     if (a->rank == RCC_CV_USER) {
         if (a->amb || b->amb || a->fn != b->fn || !a->fn) goto refs;
         if (a->rank2 != b->rank2) return a->rank2 < b->rank2 ? -1 : 1;
@@ -576,6 +579,7 @@ refs:
             int x = RCC_xcv(a->rt), y = RCC_xcv(b->rt);
             if (x != y) { if ((x & y) == x) return -1; if ((x & y) == y) return 1; }
         }
+        if (a->rt->kind == RCC_ARRAY && b->rt->kind == RCC_ARRAY && a->rt->base->uq == b->rt->base->uq && (a->rt->len < 0) != (b->rt->len < 0)) return b->rt->len < 0 ? -1 : 1;
     }
     if (a->rank == RCC_CV_EXACT || a->rank == RCC_CV_CONV) {
         RCC_Type *x = a->refk ? a->rt : a->to, *y = b->refk ? b->rt : b->to;
@@ -595,9 +599,18 @@ refs:
 
 /* ---- overload resolution ---- */
 
-typedef struct { RCC_Decl *d, *tm; RCC_Ics *c; int hasobj; } RCC_XCand;
+typedef struct { RCC_Decl *d, *tm; RCC_Ics *c; int hasobj, how, from; } RCC_XCand;
 
 static RCC_Field *RCC_xparms(const RCC_Decl *d) { return d->meth && d->parms ? d->parms->next : d->parms; }
+
+/* ... also without an explicit object parameter. */
+static RCC_Field *RCC_xownparms(const RCC_Decl *d) { RCC_Field *p = RCC_xparms(d); return p && d->xobj ? p->next : p; }
+
+static int RCC_xsamelist(const RCC_Decl *a, const RCC_Decl *b) {
+    const RCC_Field *p = RCC_xownparms(a), *q = RCC_xownparms(b);
+    for (; p && q; p = p->next, q = q->next) if (p->ty != q->ty || p->pack != q->pack) return 0;
+    return !p && !q && a->ty->variadic == b->ty->variadic;
+}
 
 /* Number of parameters, and of those without a default. */
 static void RCC_xarity(const RCC_Decl *d, int *min, int *max) {
@@ -635,7 +648,7 @@ static void RCC_xobjics(RCC_State *S, RCC_Decl *d, const RCC_Cls *in, RCC_Node *
 static int RCC_xbetter(RCC_State *S, RCC_XCand *a, RCC_XCand *b, int nargs, int fl) {
     int i, better = 0, k;
     for (i = 0; i <= nargs; i++) {
-        if (!i && (!a->hasobj || !b->hasobj || a->d->stat || b->d->stat)) continue;
+        if (!i && (!a->hasobj || !b->hasobj || (a->d->stat && !a->d->xobj) || (b->d->stat && !b->d->xobj))) continue;
         k = RCC_xicscmp(S, &a->c[i], &b->c[i]);
         if (k > 0) return 0;
         if (k < 0) better = 1;
@@ -647,10 +660,13 @@ static int RCC_xbetter(RCC_State *S, RCC_XCand *a, RCC_XCand *b, int nargs, int 
     if (a->tm && b->tm) {
         k = RCC_xmorespecial(S, a->tm, b->tm, nargs);
         if (k) return k > 0;
+        int ga = RCC_xguessrank(a->tm->tm), gb = RCC_xguessrank(b->tm->tm);
+        if (ga != gb) return ga < gb;
     }
+    if (!a->tm && !b->tm && (a->d->reqtok || b->d->reqtok) && RCC_xsamelist(a->d, b->d) && (k = RCC_xconcmp(S, NULL, a->d, NULL, b->d)) != 0) return k > 0;
     if (a->d->inherit && !b->d->inherit) return 0;
     if (!a->d->inherit && b->d->inherit) return 1;
-    return 0;
+    return a->how < b->how;
 }
 
 /* f, if it names one function only. */
@@ -664,10 +680,20 @@ static RCC_Node *RCC_xonefn(RCC_State *S, RCC_Node *n) {
     return r;
 }
 
-/* Chooses among the candidates. why: 1 none fits, 2 ambiguous. */
+static RCC_CandIn *RCC_xmorecands(RCC_State *S, RCC_CandIn *in, int *cap) {
+    RCC_CandIn *v = RCC_alloc(S, &S->tmp, (size_t)*cap * 2 * sizeof *v);
+    memcpy(v, in, (size_t)*cap * sizeof *v);
+    *cap *= 2;
+    return v;
+}
+
+/* Chooses among the candidates. why: 1 none fits, 2 ambiguous. With RCC_I_OPER
+   args are the one or two operands of an operator, even for members, and the
+   chosen candidate is moved to in[0]. */
 static RCC_Decl *RCC_xbest(RCC_State *S, RCC_CandIn *in, int nin, RCC_Targ *ex, int nex, RCC_Node *args, int nargs, int fl, uint32_t loc, int *why) {
     RCC_XCand small[32], *v = small, *best;
-    int n = 0, i, j, k;
+    RCC_Node *args0 = args, *rargs = NULL;
+    int n = 0, i, j, k, nargs0 = nargs, oper = fl & RCC_I_OPER;
     (void)loc;
     if (nin > 32) v = RCC_alloc(S, &S->tmp, (size_t)nin * sizeof *v);
     for (i = 0; i < nin; i++) {
@@ -675,10 +701,20 @@ static RCC_Decl *RCC_xbest(RCC_State *S, RCC_CandIn *in, int nin, RCC_Targ *ex, 
         RCC_Field *p;
         RCC_Node *a;
         RCC_Ics *c;
-        int min, max, bad = 0;
-        for (j = 0; j < i && in[j].d != d; j++) {}
+        int min, max, bad = 0, how = oper ? in[i].how : 0;
+        for (j = 0; j < i && (in[j].d != d || (oper && in[j].how != how)); j++) {}
         if (j < i || !d->ty) continue;
         if (d->autoret == 3) continue; /* its type is being worked out right now */
+        if (d->reqtok && !d->tm && !RCC_xreqok(S, d)) continue;
+        args = args0;
+        nargs = nargs0;
+        if (oper) {
+            if (how == 2) {
+                if (!rargs) { RCC_Node *q = RCC_alloc(S, &S->tmp, sizeof *q); rargs = RCC_alloc(S, &S->tmp, sizeof *q); *rargs = *args0->next; *q = *args0; rargs->next = q; q->next = NULL; }
+                args = rargs;
+            }
+            if (in[i].obj && !d->xobj) { in[i].obj = args; args = args->next; nargs--; }
+        } else if (d->xobj && in[i].obj) { RCC_Node *q = RCC_alloc(S, &S->tmp, sizeof *q); *q = *in[i].obj; q->next = args; args = q; nargs++; }
         RCC_xarity(d, &min, &max);
         if (nargs < min || nargs > max) continue;
         if (d->tm) {
@@ -692,14 +728,16 @@ static RCC_Decl *RCC_xbest(RCC_State *S, RCC_CandIn *in, int nin, RCC_Targ *ex, 
             for (p = RCC_xparms(d), a = args; p && a && !(a->ty->isenum && RCC_xnoref(p->ty)->uq == a->ty->uq); p = p->next) a = a->next;
             if (!p || !a) continue;
         }
-        c = RCC_alloc(S, &S->tmp, (size_t)(nargs + 1) * sizeof *c);
+        c = RCC_alloc(S, &S->tmp, (size_t)(nargs + 2) * sizeof *c);
         v[n].hasobj = 0;
-        if (in[i].obj && d->meth && d->sp != RCC_SP_CTOR) {
-            v[n].hasobj = 1;
-            RCC_xobjics(S, d, in[i].in, in[i].obj, &c[0]);
-            if (c[0].rank == RCC_CV_NO) continue;
+        k = 1;
+        if (d->xobj) { if (!oper && in[i].obj) k = 0, v[n].hasobj = 1; }
+        else if (in[i].obj && (oper || (d->meth && d->sp != RCC_SP_CTOR))) {
+            v[n].hasobj = !oper;
+            RCC_xobjics(S, d, in[i].in, in[i].obj, &c[oper ? k++ : 0]);
+            if (c[k - 1].rank == RCC_CV_NO) continue;
         }
-        for (p = RCC_xparms(d), a = args, k = 1; a; a = a->next, k++) {
+        for (p = RCC_xparms(d), a = args; a; a = a->next, k++) {
             if (!p) { c[k].rank = RCC_CV_DOTS; if (a->op == RCC_N_XBRACE) bad = 1; continue; }
             /* from {x}, only copying may not convert x to the class first */
             RCC_xics(S, a, p->ty, fl & RCC_I_LIST ? d->sp == RCC_SP_CTOR && d->ck >= 10 && (a->op == RCC_N_XBRACE || fl & RCC_I_NOUSER) ? RCC_I_NOUSER : 0 : fl & RCC_I_NOUSER, &c[k]);
@@ -707,18 +745,23 @@ static RCC_Decl *RCC_xbest(RCC_State *S, RCC_CandIn *in, int nin, RCC_Targ *ex, 
             p = p->next;
         }
         if (bad) continue;
-        for (j = 0; j < n; j++) if (v[j].d == d) break;
+        if (how == 2) { RCC_Ics x = c[1]; c[1] = c[2]; c[2] = x; } /* in the order of the operands */
+        for (j = 0; j < n; j++) if (v[j].d == d && v[j].how == how) break;
         if (j < n) continue;
         v[n].d = d;
         v[n].tm = tm;
+        v[n].how = how;
+        v[n].from = i;
         v[n++].c = c;
     }
     *why = 1;
     if (!n) return NULL;
+    nargs = nargs0;
     best = &v[0];
     for (i = 1; i < n; i++) if (!RCC_xbetter(S, best, &v[i], nargs, fl)) best = &v[i];
     for (i = 0; i < n; i++)
         if (&v[i] != best && !RCC_xbetter(S, best, &v[i], nargs, fl)) {
+            if (v[i].d == best->d) { if (v[i].how < best->how) best = &v[i]; continue; } /* == against itself, exchanged: as other compilers do */
             /* the same function, declared as a friend and again in its namespace */
             if (v[i].d->linkc && best->d->linkc && v[i].d->name == best->d->name && v[i].d->ty == best->d->ty) continue; /* extern "C" in two namespaces */
             if (v[i].d->ty == best->d->ty && v[i].d->sp == best->d->sp && RCC_xnsof(v[i].d->sc) == RCC_xnsof(best->d->sc) && !v[i].d->meth && !best->d->meth) { if (!best->d->btok) best = &v[i]; continue; }
@@ -729,6 +772,7 @@ static RCC_Decl *RCC_xbest(RCC_State *S, RCC_CandIn *in, int nin, RCC_Targ *ex, 
             return NULL;
         }
     *why = 0;
+    if (oper) in[0] = in[best->from];
     return best->d;
 }
 
@@ -877,8 +921,10 @@ static RCC_Node *RCC_xscalar(RCC_State *S, RCC_Node *n, RCC_Type *t) {
         if (n->op == RCC_N_CONST) return RCC_num(S, t, 0);
         return RCC_node(S, RCC_N_COMMA, t, n, RCC_num(S, t, 0));
     }
-    if (RCC_xisptr(f) && RCC_xisptr(t) && RCC_xisclass(f->base) && RCC_xisclass(t->base) && f->base->uq != t->base->uq && RCC_xbase(S, f->base, t->base, NULL))
+    if (RCC_xisptr(f) && RCC_xisptr(t) && RCC_xisclass(f->base) && RCC_xisclass(t->base) && f->base->uq != t->base->uq && RCC_xbase(S, f->base, t->base, NULL)) {
+        RCC_xaccbase(S, f->base, t->base, n->loc);
         return RCC_xupcast(S, n, f->base, t->base, n->op == RCC_N_ADDR || (n->op == RCC_N_VAR && n->u.d->sp == 100), n->loc);
+    }
     if (n->op == RCC_N_CONST && t->kind == RCC_PTR) return RCC_num(S, t, n->u.i);
     if (n->op == RCC_N_CONST && n->ty->kind == t->kind) { int64_t v = n->u.i; n = RCC_num(S, t, v); return n; }
     { RCC_Node *r = RCC_cast(S, n, t); if (r->op == RCC_N_CONST) r->sub = 0; return r; }
@@ -886,7 +932,7 @@ static RCC_Node *RCC_xscalar(RCC_State *S, RCC_Node *n, RCC_Type *t) {
 
 /* Applies the conversion function or constructor d to n. */
 static RCC_Node *RCC_xapplyconv(RCC_State *S, RCC_Decl *d, RCC_Node *n, RCC_Type *t, uint32_t loc) {
-    if (d->sp == RCC_SP_CONV) return RCC_xcallfn(S, d, n, NULL, loc, 1);
+    if (d->sp == RCC_SP_CONV) { if (RCC_xisclass(n->ty)) RCC_xaccess(S, RCC_xclsof(n->ty), d, n->ty, loc); return RCC_xcallfn(S, d, n, NULL, loc, 1); }
     {
         RCC_Node *a = RCC_alloc(S, &S->tmp, sizeof *a);
         *a = *n;
@@ -971,7 +1017,7 @@ static RCC_Node *RCC_xconvert(RCC_State *S, RCC_Node *n, RCC_Type *t, int fl, co
             if (vc) n = RCC_node(S, RCC_N_CAST, f->uq, n, NULL);
             n = RCC_xtemp(S, n);
         }
-        if (dist) n = RCC_xbaselv(S, n, u, loc);
+        if (dist) { RCC_xaccbase(S, n->ty, u, loc); n = RCC_xbaselv(S, n, u, loc); }
         if (n->ty != u || RCC_xvc(n) != (t->ref == 2 && u->kind != RCC_FUNC ? 2 : 1)) n = RCC_xderef(S, RCC_xaddr(S, n, RCC_xptr(S, u)), u, t->ref == 2 && u->kind != RCC_FUNC ? 2 : 1);
         return n;
     }
@@ -1065,8 +1111,16 @@ static RCC_Node *RCC_xcallfn(RCC_State *S, RCC_Decl *d, RCC_Node *obj, RCC_Node 
     RCC_Type *ft;
     int rhs1 = S->x->rhs1;
     S->x->rhs1 = 0;
-    if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
     RCC_xneedret(S, d);
+    if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
+    if (d->xobj) { /* the object is the first argument */
+        if (!obj) RCC_error(S, loc, "'%s' needs an object", RCC_xdeclstr(S, d));
+        a = RCC_alloc(S, &S->tmp, sizeof *a);
+        *a = *obj;
+        a->next = args;
+        args = a;
+        obj = NULL;
+    }
     ft = d->ty;
     if (!RCC_xnothrowfn(S, d)) S->x->c.throws = 1;
     f = RCC_node(S, RCC_N_VAR, ft, NULL, NULL);
@@ -1140,6 +1194,7 @@ static RCC_Node *RCC_xcallfn(RCC_State *S, RCC_Decl *d, RCC_Node *obj, RCC_Node 
         n = v;
     } else n = RCC_xresult(S, n, ft->base, loc);
 done:
+    if (d->imm) n = RCC_ximmediate(S, n, loc);
     if (a) n = RCC_node(S, RCC_N_COMMA, n->ty, a, n);
     return n;
 }

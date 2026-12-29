@@ -7,11 +7,11 @@ have() { for i; do command -v "$i" >/dev/null || return 1; done; }
 incs() { "$1" -x c++ -E -v /dev/null 2>&1 | sed -n 's/^ \(\/.*c++.*\)/\1/p' | while read -r i; do (cd "$i" && pwd); done | tr '\n' ':'; } # where a compiler has its C++ headers
 libs() { "$1" '-###' x.cpp -o x 2>&1 | grep -o ' "*-L[^ "]*' | sed 's/.*-L//' | while read -r i; do (cd "$i" 2>/dev/null && pwd); done | awk '!a[$0]++' | tr '\n' ':'; }
 one() { # -Ox test.cpp
-    b=$(basename "$2" .cpp); p=$DIR/$b$1
-    $RXX -w $1 "$2" -o "$p.exe" -pthread > "$p.log" 2>&1 || { echo "$b $1: FAILED: $(head -1 "$p.log" | cut -c1-200)"; return; }
+    b=$(basename "$2" .cpp); p=$DIR/$b$1; std=$(sed -n "1,9s/.*flags: \([^*]*\).*/\1/p" "$2")
+    $RXX -w $std $1 "$2" -o "$p.exe" -pthread > "$p.log" 2>&1 || { echo "$b $1: FAILED: $(head -1 "$p.log" | cut -c1-200)"; return; }
     timeout 60 $RUNNER "$p.exe" 2>"$p.err" | tr -d '\r' > "$p.out"
     cmp -s "$p.out" "tests/cxx/$b.out" && { echo "$b $1: ok"; return; }
-    [ "$REF" ] && $REF -std=c++17 -w -O1 -D_USE_MATH_DEFINES "$2" -o "$p.ref.exe" 2>/dev/null && timeout 60 $RUNNER "$p.ref.exe" 2>/dev/null | tr -d '\r' | cmp -s "$p.out" - && { echo "$b $1: ok"; return; }
+    [ "$REF" ] && $REF -std=c++17 $std -w -O1 -D_USE_MATH_DEFINES "$2" -o "$p.ref.exe" 2>/dev/null && timeout 60 $RUNNER "$p.ref.exe" 2>/dev/null | tr -d '\r' | cmp -s "$p.out" - && { echo "$b $1: ok"; return; }
     echo "$b $1: FAILED: $(diff "$p.out" "tests/cxx/$b.out" | sed -n 2p | cut -c1-120) $(head -1 "$p.err" | cut -c1-120)"
 }
 export -f one
@@ -21,6 +21,7 @@ suite() { # name flags runner other-compiler tests-to-skip
         xargs -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" -L 1 bash -c 'one "$0" "$1"' > "$DIR/log"
     grep -v ": ok" "$DIR/log"
     OTHER_CXX=$4 bash tests/cxxlink.sh "$RXX" "$DIR" > "$DIR/link.log"; l=$?; grep -v "combinations ok" "$DIR/link.log"
+    bash tests/cxxmodules.sh "$RXX" "$DIR" > "$DIR/mod.log" || l=1; grep -v "^cxxmodules: [0-9]* ok" "$DIR/mod.log"
     echo "$1: $(grep -c ": ok" "$DIR/log") C++ tests ok, $(sed -n 's/cxxlink: \(.* ok\)/\1/p' "$DIR/link.log")"
     [ $l = 0 ] && ! grep -qv ": ok" "$DIR/log"
 }
@@ -49,7 +50,7 @@ exec $rxx --target=aarch64-macos "\$@"
 SH
         chmod +x "$m/clang++"
         export RCC_ARM64_MACOS_CXX_INCLUDE_PATH=$RCC_ARM64_LINUX_CXX_INCLUDE_PATH RCC_ARM64_MACOS_INCLUDE_PATH=$RCC_ARM64_LINUX_INCLUDE_PATH RCC_ARM64_MACOS_LIBRARY_PATH=$m
-        REF= suite macos-arm64 "--target=aarch64-macos -D__Float32x4_t=float -D__Float64x2_t=float" "qemu-aarch64 $m/macho_run" "$m/clang++" "new2 projects1" || fail=1
+        REF= suite macos-arm64 "--target=aarch64-macos -D__Float32x4_t=float -D__Float64x2_t=float -D_GNU_SOURCE" "qemu-aarch64 $m/macho_run" "$m/clang++" "new2 projects1" || fail=1
     else echo "macos-arm64: skipped (needs clang and ld64.lld)"; fi
 else echo "linux-arm64, macos-arm64: skipped (need $arm-g++ and qemu-aarch64)"; fi
 if have wine $win-g++; then
@@ -64,7 +65,7 @@ if have wine $win-g++; then
         DIR=$dir/cxx-windows-x64; export DIR
         $rxx --target=x86_64-windows -O2 rxx/rxx.c -o "$DIR/r++.exe" || fail=1
         RCC_INCLUDE_PATH=$(paths "$RCC_X64_WINDOWS_INCLUDE_PATH") RCC_LIBRARY_PATH=$(paths "$RCC_X64_WINDOWS_LIBRARY_PATH") RCC_CXX_INCLUDE_PATH=$(paths "$RCC_X64_WINDOWS_CXX_INCLUDE_PATH"); export RCC_INCLUDE_PATH RCC_LIBRARY_PATH RCC_CXX_INCLUDE_PATH
-        ls tests/cxx/*.cpp | grep -v /tls.cpp | xargs -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" -I{} bash -c 'b=$(basename {} .cpp); p=$DIR/$b.mem; timeout 60 wine "$DIR/r++.exe" -w -O1 -run {} 2>"$p.err" | tr -d "\r" > "$p"
+        ls tests/cxx/*.cpp | grep -v /tls.cpp | xargs -P "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" -I{} bash -c 'b=$(basename {} .cpp); p=$DIR/$b.mem; timeout 60 wine "$DIR/r++.exe" -w $(sed -n "1,9s/.*flags: \([^*]*\).*/\1/p" {}) -O1 -run {} 2>"$p.err" | tr -d "\r" > "$p"
             cmp -s "$p" tests/cxx/$b.out || cmp -s "$p" "$DIR/$b-O0.out" && echo ok || echo "$b from memory: FAILED: $(head -1 "$p.err" | cut -c1-200)"' > "$DIR/memlog"
         grep -v ^ok "$DIR/memlog" && fail=1
         echo "windows-x64, as a Windows program, from memory: $(grep -c ^ok "$DIR/memlog") C++ tests ok"

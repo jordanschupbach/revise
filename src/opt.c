@@ -943,7 +943,7 @@ static void RCC_gvn(RCC_State *S, RCC_Func *f) {
                     RCC_forget(S, &m, &e);
                 }
                 if (i->op <= RCC_STORE && !(i->fl & RCC_VOL)) RCC_remember(&m, &e);
-            } else if (i->op == RCC_CALL || i->op == RCC_FENCE) {
+            } else if (i->op == RCC_CALL || i->op == RCC_FENCE || i->op == RCC_ATOM) {
                 RCC_forget(S, &m, NULL);
             } else if (i->op == RCC_BR && RCC_I(i->a)->op == RCC_NE && RCC_I(RCC_I(i->a)->b)->op == RCC_ICONST && !RCC_I(RCC_I(i->a)->b)->imm) {
                 i->a = RCC_I(i->a)->a;
@@ -1109,7 +1109,7 @@ static int RCC_loadmoves(RCC_State *S, RCC_Func *f, int v, int h) {
         for (w = f->blk[q].first; w; w = f->ins[w].next) {
             RCC_Ins *i = &f->ins[w];
             if (!--budget) return 0;
-            if (i->op == RCC_CALL || i->op == RCC_FENCE) { if (RCC_shared(S, RCC_object(S, &x))) return 0; }
+            if (i->op == RCC_CALL || i->op == RCC_FENCE || i->op == RCC_ATOM) { if (RCC_shared(S, RCC_object(S, &x))) return 0; }
             else if (i->op == RCC_STORE || i->op == RCC_MCOPY || i->op == RCC_MZERO) {
                 RCC_place(i, &y);
                 if (RCC_mayalias(S, &x, &y)) return 0;

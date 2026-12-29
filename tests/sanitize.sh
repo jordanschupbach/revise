@@ -5,7 +5,7 @@ san=$1 dir=$2/sanitize; rm -rf "$dir"; mkdir -p "$dir"
 export ASAN_OPTIONS=detect_leaks=1 san dir
 one() {
     log=$dir/$(echo "$*" | tr -c 'a-zA-Z0-9\n' _)
-    "$san" "$1" "$2" -w -c "$3" -o "$log.o" > "$log.log" 2>&1
+    "$san" "$1" "$2" -w $(sed -n "1,9s/.*flags: \([^*]*\).*/\1/p" "$3") -c "$3" -o "$log.o" > "$log.log" 2>&1
     if grep -qE 'Sanitizer|runtime error' "$log.log"; then echo "$*: $(grep -m1 -E 'SUMMARY|runtime error' "$log.log")"; fi
     rm -f "$log.o"
 }

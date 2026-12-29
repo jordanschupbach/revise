@@ -18,6 +18,39 @@ static const char *const RCC_kwalias[][2] = {
     {"__thread", "_Thread_local"}, {"__alignof", "_Alignof"}, {"__alignof__", "_Alignof"},
     {"__complex__", "_Complex"}, {"__PRETTY_FUNCTION__", "__FUNCTION__"}};
 
+/* What each version made a keyword. Names that the older versions reserve are
+   not left as identifiers there. gnu: GNU modes have it anyway. */
+static const struct { const char *name, *as; short year, gnu; } RCC_stdkw[] = {
+    {"inline", "__inline", 1999, 1}, {"restrict", "__restrict", 1999, 0}, {"_Bool", NULL, 1999, 1}, {"_Complex", "__complex__", 1999, 1}, {"__func__", NULL, 1999, 1},
+    {"_Alignas", NULL, 2011, 1}, {"_Alignof", "__alignof", 2011, 1}, {"_Static_assert", NULL, 2011, 1}, {"_Generic", NULL, 2011, 1},
+    {"_Noreturn", NULL, 2011, 1}, {"_Atomic", NULL, 2011, 1}, {"_Thread_local", "__thread", 2011, 1},
+    {"bool", "_Bool", 2023, 0}, {"static_assert", "_Static_assert", 2023, 0}, {"thread_local", "_Thread_local", 2023, 0}, {"alignas", "_Alignas", 2023, 0},
+    {"alignof", "_Alignof", 2023, 0}, {"typeof", "__typeof", 2023, 1}, {"typeof_unqual", NULL, 2023, 0}, {"nullptr", NULL, 2023, 0}, {"true", NULL, 2023, 0},
+    {"false", NULL, 2023, 0}, {"constexpr", NULL, 2023, 0}, {"_BitInt", NULL, 2023, 1}, {"asm", "__asm", 9999, 1}};
+
+static const char *RCC_kwname(int kw) {
+    const char *k = RCC_kwnames;
+    for (; kw > RCC_T_KW; kw--) k += strlen(k) + 1;
+    return k;
+}
+
+/* Sets the keywords of the version of C in use. The table is read backwards:
+   later entries stand for earlier ones. */
+static void RCC_stdkeywords(RCC_State *S) {
+    static const uint16_t own[] = {RCC_K__Bool, RCC_K___func__, RCC_K__Alignas, RCC_K__Static_assert, RCC_K__Generic, RCC_K__Noreturn, RCC_K__Atomic,
+                                   RCC_K_typeof_unqual, RCC_K__BitInt, RCC_K_nullptr, RCC_K_true, RCC_K_false, RCC_K_constexpr};
+    int i, j;
+    for (j = 0; j < (int)(sizeof own / sizeof *own); j++) RCC_intern(S, RCC_kwname(own[j]))->kw = own[j];
+    for (i = (int)(sizeof RCC_stdkw / sizeof *RCC_stdkw) - 1; i >= 0; i--) {
+        RCC_Sym *y = RCC_intern(S, RCC_stdkw[i].name);
+        int on = S->std >= RCC_stdkw[i].year || (S->gnu && RCC_stdkw[i].gnu);
+        if (RCC_stdkw[i].as) y->kw = RCC_intern(S, RCC_stdkw[i].as)->kw;
+        if (on) continue;
+        y->kw = y->name[0] == '_' ? RCC_K___rcc_later : 0;
+        if (RCC_stdkw[i].year < 9999) y->later = (uint16_t)RCC_stdkw[i].year;
+    }
+}
+
 static const char RCC_punct2[] = "<<>><=>===!=&&||++--->";
 static const char RCC_punct3[] = "+=-=*=/=%=&=|=^=";
 
@@ -38,10 +71,13 @@ static void RCC_lex_init(RCC_State *S) {
         RCC_intern(S, RCC_kwalias[i][0])->kw = RCC_intern(S, RCC_kwalias[i][1])->kw;
     S->id_defined = RCC_intern(S, "defined");
     S->id_va_args = RCC_intern(S, "__VA_ARGS__");
+    S->id_va_opt = RCC_intern(S, "__VA_OPT__");
+    S->id_has_embed = RCC_intern(S, "__has_embed");
     S->id_has_include = RCC_intern(S, "__has_include");
     S->id_has_next = RCC_intern(S, "__has_include_next");
     S->id_has_attr = RCC_intern(S, "__has_attribute");
     S->id_pragma = RCC_intern(S, "_Pragma");
+    S->id_has_cattr = RCC_intern(S, "__has_c_attribute");
     S->id_has_builtin = RCC_intern(S, "__has_builtin");
     S->nextbase = 1;
 }
@@ -68,6 +104,19 @@ static void RCC_splice(char *s) {
     while (w < r) *w++ = '\n';
 }
 
+/* ??( and the like, which the strict modes had until C17 and C++14. */
+static void RCC_trigraphs(char *s) {
+    static const char from[] = "=(/)'<!>-", to[] = "#[\\]^{|}~";
+    char *w = s = strstr(s, "??");
+    const char *t;
+    if (!s) return;
+    while (*s) {
+        if (*s == '?' && s[1] == '?' && s[2] && (t = strchr(from, s[2])) != NULL) { *w++ = to[t - from]; s += 3; }
+        else *w++ = *s++;
+    }
+    while (w < s) *w++ = ' ';
+}
+
 static RCC_File *RCC_new_file(RCC_State *S, const char *path, char *buf, size_t size) {
     RCC_File *f = RCC_alloc(S, &S->perm, sizeof *f);
     f->path = path;
@@ -76,6 +125,7 @@ static RCC_File *RCC_new_file(RCC_State *S, const char *path, char *buf, size_t 
     f->base = S->nextbase;
     f->dir = -1;
     S->nextbase += (uint32_t)size + 2;
+    if (!S->gnu && S->std < (RCC_CXX(S) ? 2017 : 2023)) RCC_trigraphs(buf);
     RCC_splice(buf);
     RCC_GROW(S, S->filetab, S->nfilev, S->cfilev);
     S->filetab[S->nfilev++] = f;
@@ -104,6 +154,44 @@ static const char *RCC_skip_comment(RCC_State *S, const char *p) {
 }
 
 /* Reads one raw token. Newlines only produce a token inside directives. */
+static uint32_t RCC_getchar(RCC_State *S, const char **pp, int wide, int *raw, uint32_t loc);
+
+/* The rare spellings. A name with \u in it, which becomes UTF-8: */
+static RCC_Sym *RCC_uname(RCC_State *S, const char *s, const char **p) {
+    RCC_Buf b = {0};
+    struct RCC_Uname *u;
+    RCC_Sym *y;
+    int raw;
+    *p = s;
+    for (;;) {
+        if (S->cls[(uint8_t)*s] & (RCC_C_ID | RCC_C_DIG)) RCC_put(S, &b, s++, 1);
+        else if (*s == '\\' && (s[1] | 32) == 'u') RCC_pututf8(S, &b, RCC_getchar(S, &s, 1, &raw, RCC_LEXLOC(S, s)));
+        else break;
+    }
+    RCC_putint(S, &b, 0, 1);
+    y = RCC_intern(S, b.p);
+    free(b.p);
+    u = RCC_alloc(S, &S->perm, sizeof *u);
+    u->y = y;
+    u->text = RCC_strn(S, *p, (size_t)(s - *p));
+    u->next = S->unames;
+    S->unames = u;
+    *p = s;
+    return y;
+}
+
+/* ... and a number with digit separators. */
+static int RCC_unsep(RCC_State *S, RCC_Tok *t, const char *s, const char *e) {
+    RCC_Buf b = {0};
+    size_t n;
+    RCC_since(S, RCC_LEXLOC(S, s), 2023, 2014, 0, "a digit separator");
+    for (; s < e; s++) if (*s != '\'') RCC_put(S, &b, s, 1);
+    t->k = RCC_T_NUM;
+    t->u.s = RCC_strn(S, b.p, n = b.n);
+    free(b.p);
+    return (int)n;
+}
+
 static void RCC_lex(RCC_State *S, RCC_Tok *t) {
     const char *p = S->p, *s;
     const uint8_t *cls = S->cls;
@@ -119,11 +207,12 @@ again:
         while (cls[(uint8_t)*p] & (RCC_C_ID | RCC_C_DIG)) { h = RCC_HASH(h, *p); p++; }
         if (*p == '"' && p[-1] == 'R' && p - s <= 3 && (len = RCC_EXT_LEX(S, t, s, &p)) != 0) goto done; /* raw string */
         if (RCC_CXX(S) && s > f->buf && (s[-1] == '"' || s[-1] == '\'') && !(fl & RCC_F_SPACE)) fl |= RCC_F_GLUE; /* literal suffix */
-        if ((*p == '"' || *p == '\'') && p - s <= 2 && (c == 'L' || c == 'u' || c == 'U')) {
+        if ((*p == '"' || (*p == '\'' && (p - s == 1 || S->std >= (RCC_CXX(S) ? 2017 : 2023)))) && p - s <= 2 && (c == 'L' || ((c == 'u' || c == 'U') && S->std >= (S->gnu && !RCC_CXX(S) ? 1999 : 2011)))) {
             if (p - s == 1 || (s[1] == '8' && c == 'u')) { c = (uint8_t)*p++; goto quote; }
         }
         t->k = RCC_T_ID;
-        t->u.id = RCC_intern_h(S, s, (int)(p - s), h);
+        if (*p == '\\' && (p[1] | 32) == 'u' && S->std >= 1998) { t->u.id = RCC_uname(S, s, &p); len = t->u.id->len; }
+        else t->u.id = RCC_intern_h(S, s, (int)(p - s), h);
         goto done;
     }
     k = c;
@@ -142,6 +231,7 @@ again:
         goto again;
     case '/':
         if (*p == '/') {
+            if (S->std < 1999) RCC_since(S, f->base + (uint32_t)(s - f->buf), 1999, 1998, 1, "a // comment");
             while (*p && *p != '\n') p++;
             fl |= RCC_F_SPACE;
             goto again;
@@ -164,11 +254,11 @@ again:
             c = (uint8_t)*p;
             if ((c == 'e' || c == 'E' || c == 'p' || c == 'P') && (p[1] == '+' || p[1] == '-')) p++;
             else if (!(cls[c] & (RCC_C_ID | RCC_C_DIG)) && c != '.') {
-                if (!RCC_CXX(S) || c != '\'' || !(cls[(uint8_t)p[1]] & (RCC_C_ID | RCC_C_DIG))) break;
+                if ((!RCC_CXX(S) && S->std < 2023) || c != '\'' || !(cls[(uint8_t)p[1]] & (RCC_C_ID | RCC_C_DIG))) break;
                 fl |= RCC_F_GLUE; /* digit separator */
             }
         }
-        if (fl & RCC_F_GLUE && (len = RCC_EXT_LEX(S, t, s, &p)) != 0) goto done;
+        if (fl & RCC_F_GLUE) { len = RCC_unsep(S, t, s, p); goto done; }
         k = RCC_T_NUM;
         break;
     case '"': case '\'':
@@ -189,7 +279,7 @@ again:
         break;
     case '<':
         if (*p == '<') { p++; k = RCC_T_SHL; if (*p == '=') { p++; k = RCC_T_SHLA; } }
-        else if (*p == '=') { p++; k = RCC_T_LE; }
+        else if (*p == '=') { p++; k = RCC_T_LE; if (*p == '>' && RCC_CXX(S) && S->std >= 2020) { p++; k = RCC_T_CMP3; } }
         else if (*p == ':' && !(RCC_CXX(S) && p[1] == ':' && p[2] != ':' && p[2] != '>')) { p++; k = '['; }
         else if (*p == '%') { p++; k = '{'; }
         break;
@@ -232,6 +322,14 @@ again:
     case '(': case ')': case '[': case ']': case '{': case '}': case ',': case ';':
     case '?': case '~':
         break;
+    case '\\':
+        if ((*p | 32) == 'u' && S->std >= 1998) {
+            t->k = RCC_T_ID;
+            t->u.id = RCC_uname(S, s, &p);
+            len = t->u.id->len;
+            goto done;
+        }
+        /* fall through */
     default:
         k = RCC_T_OTHER;
     }
@@ -254,6 +352,7 @@ static int RCC_spell(const RCC_Tok *t, const char **s) {
     if (k == RCC_T_SCOPE) { *s = "::"; return 2; }
     if (k == RCC_T_DOTSTAR) { *s = ".*"; return 2; }
     if (k == RCC_T_ARROWSTAR) { *s = "->*"; return 3; }
+    if (k == RCC_T_CMP3) { *s = "<=>"; return 3; }
     if (k == RCC_T_PASTE) { *s = "##"; return 2; }
     if (k == RCC_T_SHLA) { *s = "<<="; return 3; }
     if (k == RCC_T_SHRA) { *s = ">>="; return 3; }
@@ -338,6 +437,11 @@ static void RCC_stringify(RCC_State *S, const RCC_Tok *a, int n, RCC_Tok *out) {
     for (i = 0; i < n; i++) {
         if (i && a[i].fl & (RCC_F_SPACE | RCC_F_BOL)) RCC_puts(S, &b, " ");
         len = RCC_spell(&a[i], &s);
+        if (a[i].k == RCC_T_ID && S->unames) { /* \u00c1 stays as it was written */
+            const struct RCC_Uname *u = S->unames;
+            while (u && u->y != a[i].u.id) u = u->next;
+            if (u) { s = u->text; len = (int)strlen(s); }
+        }
         for (j = 0; j < len; j++) {
             if ((a[i].k == RCC_T_STR || a[i].k == RCC_T_CHR) && (s[j] == '"' || s[j] == '\\')) RCC_puts(S, &b, "\\");
             RCC_put(S, &b, s + j, 1);
@@ -446,12 +550,103 @@ static void RCC_expand_arg(RCC_State *S, RCC_MArg *a) {
     if (a->nx) a->x[0].fl = (uint16_t)((a->x[0].fl & RCC_F_NOEXP) | (a->t[0].fl & RCC_F_SPACE));
 }
 
+/* Appends the body of m to the pending tokens, with the arguments in place. */
+static void RCC_subst(RCC_State *S, const RCC_Macro *m, RCC_MArg *args, const RCC_Tok *body, int nbody) {
+    int i, j, n, base = S->ntv;
+    const RCC_Tok *out;
+    RCC_Tok x;
+    for (i = 0; i < nbody; i++) {
+        const RCC_Tok *b = &body[i];
+        int pasted = i && b[-1].k == RCC_T_PASTE, before = i + 1 < nbody && b[1].k == RCC_T_PASTE;
+        if (b->k == RCC_T_PASTE && i && i + 1 < nbody && m->haspaste) continue;
+        if (b->k == RCC_T_STRPARAM) {
+            x = *b;
+            RCC_stringify(S, args[b->len].t, args[b->len].n, &x);
+            out = &x;
+            n = 1;
+        } else if (b->k == RCC_T_PARAM) {
+            RCC_MArg *a = &args[b->len];
+            /* GNU extension: ", ## __VA_ARGS__" drops the comma if empty */
+            if (pasted && m->variadic && b->len == m->nparam - 1 && i > 1 && b[-2].k == ',') {
+                if (!a->n) { if (S->ntv > base) S->ntv--; continue; }
+                pasted = 0;
+                if (!a->x) RCC_expand_arg(S, a);
+                out = a->x;
+                n = a->nx;
+            } else if (pasted || before) {
+                out = a->t;
+                n = a->n;
+            } else {
+                if (!a->x) RCC_expand_arg(S, a);
+                out = a->x;
+                n = a->nx;
+            }
+        } else {
+            out = b;
+            n = 1;
+        }
+        /* An empty operand of ## acts as a placemarker. */
+        if (pasted && !n) continue;
+        if (!n && (before || b->fl & RCC_F_SPACE)) { /* white space around nothing counts too */
+            x = *b;
+            x.k = RCC_T_OTHER;
+            x.u.s = "";
+            x.len = 0;
+            RCC_pushtok(S, &x);
+            continue;
+        }
+        for (j = 0; j < n; j++) {
+            x = out[j];
+            if (!j) x.fl = (uint16_t)((x.fl & (RCC_F_NOEXP | RCC_F_GLUE)) | (b->fl & RCC_F_SPACE));
+            if (!j && pasted && S->ntv > base) RCC_paste(S, &S->tv[S->ntv - 1], &x);
+            else RCC_pushtok(S, &x);
+        }
+    }
+}
+
+/* Resolves the __VA_OPT__(...) in a body: its contents stay if there are variable arguments. */
+static RCC_Tok *RCC_vaopt(RCC_State *S, const RCC_Macro *m, RCC_MArg *args, const RCC_Tok *body, int *n) {
+    RCC_MArg *a = &args[m->nparam - 1];
+    int i, j, k, d, base = S->ntv;
+    RCC_Tok x, *q;
+    if (!a->x) RCC_expand_arg(S, a);
+    for (i = 0; i < *n; i++) {
+        x = body[i];
+        if ((x.k != RCC_T_PARAM && x.k != RCC_T_STRPARAM) || x.len >= 0) { RCC_pushtok(S, &x); continue; }
+        for (d = 0, j = i + 1; j < *n; j++) {
+            if (body[j].k == '(') d++;
+            if (body[j].k == ')' && !--d) break;
+        }
+        if (j >= *n || body[i + 1].k != '(') RCC_error(S, S->exploc, "expected '(...)' after __VA_OPT__");
+        if (x.k == RCC_T_STRPARAM) {
+            d = S->ntv;
+            if (a->nx) RCC_subst(S, m, args, body + i + 2, j - i - 2);
+            q = RCC_taketoks(S, &S->toks, d, &k);
+            RCC_stringify(S, q, k, &x);
+            RCC_pushtok(S, &x);
+        } else if (!a->nx || j == i + 2) {
+            x.k = RCC_T_OTHER;
+            x.u.s = "";
+            x.len = 0;
+            RCC_pushtok(S, &x);
+        } else {
+            for (k = i + 2; k < j; k++) {
+                x = body[k];
+                if (k == i + 2) x.fl = (uint16_t)((x.fl & ~RCC_F_SPACE) | (body[i].fl & RCC_F_SPACE));
+                RCC_pushtok(S, &x);
+            }
+        }
+        i = j;
+    }
+    return RCC_taketoks(S, &S->toks, base, n);
+}
+
 /* Expands the macro named by t. Returns 0 if t must be left alone. */
 static int RCC_expand(RCC_State *S, RCC_Tok *t) {
     RCC_Macro *m = t->u.id->macro;
     RCC_MArg small[8], *args = small;
     RCC_Tok *body, *out, x;
-    int i, j, n, base, depth, nargs = 0, start, sp = t->fl & (RCC_F_SPACE | RCC_F_BOL);
+    int i, j, n, d, base, depth, nargs = 0, start, sp = t->fl & (RCC_F_SPACE | RCC_F_BOL);
     if (m->busy) { t->fl |= RCC_F_NOEXP; return 0; }
     if (!S->nctx) { S->exploc = t->loc; if (!S->ntv) RCC_reset(&S->toks); }
     if (m->builtin) { RCC_builtin_macro(S, m->builtin); return 1; }
@@ -494,56 +689,18 @@ static int RCC_expand(RCC_State *S, RCC_Tok *t) {
         out = RCC_taketoks(S, &S->toks, base, &n);
         for (i = 0; i < m->nparam; i++) { args[i].t = out; out += args[i].n; }
     }
+    n = m->nbody;
+    if (m->hasopt) body = RCC_vaopt(S, m, args, body, &n);
     base = S->ntv;
-    for (i = 0; i < m->nbody; i++) {
-        RCC_Tok *b = &body[i];
-        int pasted = i && b[-1].k == RCC_T_PASTE, before = i + 1 < m->nbody && b[1].k == RCC_T_PASTE;
-        if (b->k == RCC_T_PASTE && i && i + 1 < m->nbody && m->haspaste) continue;
-        if (b->k == RCC_T_STRPARAM) {
-            x = *b;
-            RCC_stringify(S, args[b->len].t, args[b->len].n, &x);
-            out = &x;
-            n = 1;
-        } else if (b->k == RCC_T_PARAM) {
-            RCC_MArg *a = &args[b->len];
-            /* GNU extension: ", ## __VA_ARGS__" drops the comma if empty */
-            if (pasted && m->variadic && b->len == m->nparam - 1 && i > 1 && b[-2].k == ',') {
-                if (!a->n) { if (S->ntv > base) S->ntv--; continue; }
-                pasted = 0;
-                if (!a->x) RCC_expand_arg(S, a);
-                out = a->x;
-                n = a->nx;
-            } else if (pasted || before) {
-                out = a->t;
-                n = a->n;
-            } else {
-                if (!a->x) RCC_expand_arg(S, a);
-                out = a->x;
-                n = a->nx;
-            }
-        } else {
-            out = b;
-            n = 1;
-        }
-        /* An empty operand of ## acts as a placemarker. */
-        if (pasted && !n) continue;
-        if (before && !n) {
-            x = *b;
-            x.k = RCC_T_OTHER;
-            x.u.s = "";
-            x.len = 0;
-            RCC_pushtok(S, &x);
-            continue;
-        }
-        for (j = 0; j < n; j++) {
-            x = out[j];
-            if (!j) x.fl = (uint16_t)((x.fl & (RCC_F_NOEXP | RCC_F_GLUE)) | (b->fl & RCC_F_SPACE));
-            if (!j && pasted && S->ntv > base) RCC_paste(S, &S->tv[S->ntv - 1], &x);
-            else RCC_pushtok(S, &x);
-        }
+    RCC_subst(S, m, args, body, n);
+    for (i = j = base, d = 0; i < S->ntv; i++) { /* drop left-over placemarkers */
+        if (S->tv[i].k == RCC_T_NL) continue;
+        d |= S->tv[i].fl & RCC_F_SPACE;
+        if (S->tv[i].k == RCC_T_OTHER && !S->tv[i].len) continue;
+        S->tv[j] = S->tv[i];
+        S->tv[j++].fl |= (uint16_t)d;
+        d = 0;
     }
-    for (i = j = base; i < S->ntv; i++) /* drop left-over placemarkers */
-        if (S->tv[i].k != RCC_T_NL && !(S->tv[i].k == RCC_T_OTHER && !S->tv[i].len)) S->tv[j++] = S->tv[i];
     S->ntv = j;
     out = RCC_taketoks(S, &S->toks, base, &n);
     if (n) out[0].fl = (uint16_t)((out[0].fl & RCC_F_NOEXP) | sp);
@@ -585,6 +742,8 @@ static int RCC_header_name(RCC_State *S, const char **name, int *quoted) {
 static int RCC_find_builtin(const RCC_Sym *y);
 
 /* Handles "defined" and the __has_* operators inside #if. */
+static int RCC_embed(RCC_State *S, uint32_t loc, RCC_Tok *t, int probe);
+
 static int RCC_if_operator(RCC_State *S, RCC_Tok *t) {
     RCC_Sym *y = t->u.id;
     RCC_Tok x;
@@ -594,7 +753,7 @@ static int RCC_if_operator(RCC_State *S, RCC_Tok *t) {
         paren = x.k == '(';
         if (paren) RCC_rawtok(S, &x);
         if (x.k != RCC_T_ID) RCC_error(S, t->loc, "expected a name after 'defined'");
-        v = x.u.id->macro || x.u.id == S->id_has_include || x.u.id == S->id_has_next || x.u.id == S->id_has_attr || x.u.id == S->id_has_builtin;
+        v = x.u.id->macro || x.u.id == S->id_has_include || x.u.id == S->id_has_next || x.u.id == S->id_has_attr || ((x.u.id == S->id_has_cattr || x.u.id == S->id_has_embed) && !RCC_CXX(S)) || x.u.id == S->id_has_builtin;
         if (paren) RCC_rawtok(S, &x);
     } else if (y == S->id_has_include || y == S->id_has_next) {
         const char *name;
@@ -603,17 +762,27 @@ static int RCC_if_operator(RCC_State *S, RCC_Tok *t) {
         n = RCC_header_name(S, &name, &q);
         v = RCC_include(S, t->loc, name, n, q, y == S->id_has_next, 1);
         RCC_rawtok(S, &x);
-    } else if (y == S->id_has_attr || y == S->id_has_builtin) {
+    } else if (y == S->id_has_embed && !RCC_CXX(S)) {
+        RCC_rawtok(S, &x);
+        v = RCC_embed(S, t->loc, &x, 1);
+    } else if (y == S->id_has_attr || y == S->id_has_builtin || (y == S->id_has_cattr && !RCC_CXX(S))) {
         RCC_rawtok(S, &x);
         RCC_rawtok(S, &x);
+        if (y == S->id_has_cattr && x.k == RCC_T_ID) {
+            static const char *const at[] = {"deprecated\000201904L", "fallthrough\000201904L", "maybe_unused\000201904L", "nodiscard\000202003L", "noreturn\000202202L", "_Noreturn\000202202L", "unsequenced\000202207L", "reproducible\000202207L"};
+            const char *s = x.u.id->name;
+            size_t j, k = strlen(s);
+            if (k > 4 && s[0] == '_' && s[1] == '_') { s += 2; k -= 4; }
+            for (j = 0; j < sizeof at / sizeof *at; j++) if (strlen(at[j]) == k && !memcmp(at[j], s, k)) v = (int)atol(at[j] + k + 1);
+        }
         if (y == S->id_has_builtin && x.k == RCC_T_ID) v = RCC_find_builtin(x.u.id) != 0 || RCC_EXT_BUILTIN(S, x.u.id);
         while (x.k != ')' && x.k != RCC_T_EOF) RCC_rawtok(S, &x);
     } else {
         return 0;
     }
     t->k = RCC_T_NUM;
-    t->u.s = v ? "1" : "0";
-    t->len = 1;
+    t->u.s = v > 1 ? RCC_fmt(S, "%dL", v) : v ? "1" : "0";
+    t->len = (int)strlen(t->u.s);
     return 1;
 }
 
@@ -705,9 +874,10 @@ static int RCC_intconst(RCC_State *S, const RCC_Tok *t, uint64_t *v, int *suffix
 
 static int RCC_binprec(int k) {
     switch (k) {
-    case '*': case '/': case '%': return 10;
-    case '+': case '-': return 9;
-    case RCC_T_SHL: case RCC_T_SHR: return 8;
+    case '*': case '/': case '%': return 11;
+    case '+': case '-': return 10;
+    case RCC_T_SHL: case RCC_T_SHR: return 9;
+    case RCC_T_CMP3: return 8;
     case '<': case '>': case RCC_T_LE: case RCC_T_GE: return 7;
     case RCC_T_EQ: case RCC_T_NE: return 6;
     case '&': return 5;
@@ -743,6 +913,7 @@ static RCC_IfVal RCC_if_expr(RCC_State *S, RCC_Tok *t, int prec, int live) {
         a.v = RCC_charconst(S, t, &suf);
         RCC_pp(S, t);
     } else if (k == RCC_T_ID) {
+        a.v = t->u.id->kw == RCC_K_true;
         RCC_pp(S, t);
     } else {
         RCC_error(S, t->loc, "expected a value in #if");
@@ -872,6 +1043,7 @@ static void RCC_skip_false(RCC_State *S) {
                 v = RCC_eval_if(S);
             } else { /* elifdef, elifndef */
                 RCC_Tok t;
+                RCC_since(S, S->inc[S->ninc - 1].f->base + (uint32_t)(S->p - S->inc[S->ninc - 1].f->buf), 2023, 2023, 1, "#elifdef");
                 RCC_lex(S, &t);
                 v = (t.k == RCC_T_ID && t.u.id->macro) == !strcmp(y->name, "elifdef");
             }
@@ -885,7 +1057,7 @@ static void RCC_define(RCC_State *S, uint32_t loc) {
     RCC_Macro *m = RCC_alloc(S, &S->perm, sizeof *m);
     RCC_Sym *name, *params[128];
     RCC_Tok t;
-    int base = S->ntv, i;
+    int base = S->ntv, i, sys = S->inc[S->ninc - 1].f->sys;
     RCC_lex(S, &t);
     if (t.k != RCC_T_ID) RCC_error(S, loc, "expected a macro name");
     name = t.u.id;
@@ -900,6 +1072,7 @@ static void RCC_define(RCC_State *S, uint32_t loc) {
             if (t.k == RCC_T_ELLIPSIS) {
                 params[m->nparam++] = S->id_va_args;
                 m->variadic = 1;
+                RCC_since(S, t.loc, 1999, 2011, 1, "a macro with '...'");
             } else if (t.k == RCC_T_ID) {
                 params[m->nparam++] = t.u.id;
             } else {
@@ -915,6 +1088,7 @@ static void RCC_define(RCC_State *S, uint32_t loc) {
         RCC_lex(S, &t);
         if (t.k == RCC_T_NL) break;
         if (t.k == RCC_T_PASTE) m->haspaste = 1;
+        if (sys) t.fl |= RCC_F_SYS;
         if (t.k == RCC_T_ID)
             for (i = 0; i < m->nparam; i++)
                 if (params[i] == t.u.id) {
@@ -926,6 +1100,13 @@ static void RCC_define(RCC_State *S, uint32_t loc) {
                     }
                     break;
                 }
+        if (t.k == RCC_T_ID && m->variadic && t.u.id == S->id_va_opt) {
+            RCC_since(S, t.loc, 2023, 2020, 1, "__VA_OPT__");
+            m->hasopt = 1;
+            t.k = RCC_T_PARAM;
+            if (S->ntv > base && S->tv[S->ntv - 1].k == '#') { t.k = RCC_T_STRPARAM; t.fl = S->tv[--S->ntv].fl; }
+            t.len = -1;
+        }
         RCC_pushtok(S, &t);
     }
     m->body = RCC_taketoks(S, &S->perm, base, &m->nbody);
@@ -965,7 +1146,8 @@ static RCC_File *RCC_open(RCC_State *S, const char *path, int dir) {
 
 static const char *RCC_builtin_header(const char *name, int len);
 
-static int RCC_include(RCC_State *S, uint32_t loc, const char *name, int len, int quoted, int next, int probe) {
+/* Finds the file that #include or #embed names, or returns NULL. */
+static RCC_File *RCC_findfile(RCC_State *S, uint32_t loc, const char *name, int len, int quoted, int next) {
     char path[2048];
     RCC_File *f = NULL, *cur = S->inc[S->ninc - 1].f;
     const char *src;
@@ -989,6 +1171,7 @@ static int RCC_include(RCC_State *S, uint32_t loc, const char *name, int len, in
             if (i > S->nipath || !S->ipath) break;
             continue;
         }
+        if (RCC_EXT_SKIPDIR(S, i)) continue;
         if (!*d) { /* placeholder for the built-in headers */
             src = RCC_builtin_header(name, len);
             if (!src) continue;
@@ -1011,11 +1194,81 @@ static int RCC_include(RCC_State *S, uint32_t loc, const char *name, int len, in
         snprintf(path, sizeof path, "%.900s/%.*s", d, len, name);
         f = RCC_open(S, path, i);
     }
+    return f;
+}
+
+static int RCC_include(RCC_State *S, uint32_t loc, const char *name, int len, int quoted, int next, int probe) {
+    RCC_File *f = RCC_findfile(S, loc, name, len, quoted, next);
     if (probe) return f != NULL;
     if (!f) RCC_error(S, loc, "cannot find header '%.*s'", len, name);
+    if (f->dir >= S->nuserinc) f->sys = 1;
     if (f->once || (f->guard && f->guard->macro)) return 1;
     RCC_push_file(S, f);
     return 1;
+}
+
+static int RCC_attrname(const RCC_Sym *y, const char *name);
+
+/* #embed becomes a file with the numbers as text. t receives the token after its
+   parameters. probe: only tells what __has_embed does. */
+static int RCC_embed(RCC_State *S, uint32_t loc, RCC_Tok *t, int probe) {
+    static const char *const names[] = {"limit", "prefix", "suffix", "if_empty"};
+    RCC_Buf par[4], b = {0};
+    const char *name;
+    int q, n = RCC_header_name(S, &name, &q), k, d, known = 1, inif = S->inif;
+    RCC_File *f = RCC_findfile(S, loc, name, n, q, 0);
+    uint64_t limit = UINT64_MAX, i;
+    memset(par, 0, sizeof par);
+    for (RCC_pp(S, t); t->k == RCC_T_ID || t->k >= RCC_T_KW;) {
+        for (k = 0; k < 4 && !RCC_attrname(t->u.id, names[k]); k++) {}
+        RCC_pp(S, t);
+        if (t->k != '(') k = 4;
+        if (k == 4) {
+            if (!probe) RCC_error(S, t->loc, "unknown parameter of #embed");
+            for (known = 0; t->k == RCC_T_ID || t->k >= RCC_T_KW || t->k == ':'; RCC_pp(S, t)) {}
+            if (t->k != '(') continue;
+        }
+        RCC_pp(S, t);
+        if (!k) {
+            RCC_IfVal v;
+            S->inif = 1;
+            if (t->k == RCC_T_ID) RCC_if_operator(S, t);
+            v = RCC_if_expr(S, t, 0, 1);
+            S->inif = inif;
+            if (t->k != ')' || (v.v < 0 && !v.u)) RCC_error(S, t->loc, "invalid limit");
+            limit = (uint64_t)v.v;
+        }
+        for (d = 1; t->k != ')' || --d; RCC_pp(S, t)) {
+            const char *s;
+            if (t->k == RCC_T_NL || t->k == RCC_T_EOF) RCC_error(S, t->loc, "expected ')'");
+            if (t->k == '(') d++;
+            if (t->k >= RCC_T_KW) t->k = RCC_T_ID;
+            q = RCC_spell(t, &s);
+            if (k < 4) { RCC_puts(S, &par[k], " "); RCC_put(S, &par[k], s, (size_t)q); }
+        }
+        RCC_pp(S, t);
+    }
+    if (f && f->size < limit) limit = f->size;
+    if (!probe) {
+        if (t->k != RCC_T_NL) RCC_error(S, t->loc, "unexpected token in #embed");
+        if (!f) RCC_error(S, loc, "cannot find file '%.*s'", n, name);
+        if (limit) RCC_put(S, &b, par[1].p, par[1].n);
+        for (i = 0; i < limit; i++) { /* as short as possible: these can be large */
+            int c = (unsigned char)f->buf[i];
+            RCC_reserve(S, &b, 8);
+            b.p[b.n++] = i ? ',' : ' ';
+            if (c > 99) b.p[b.n++] = (char)('0' + c / 100);
+            if (c > 9) b.p[b.n++] = (char)('0' + c / 10 % 10);
+            b.p[b.n++] = (char)('0' + c % 10);
+        }
+        k = limit ? 2 : 3;
+        RCC_put(S, &b, par[k].p, par[k].n);
+        RCC_put(S, &b, "\n", 2);
+        S->indir = 0;
+        RCC_push_file(S, RCC_new_file(S, f->path, b.p, b.n - 1));
+    }
+    for (k = 0; k < 4; k++) free(par[k].p);
+    return !f || !known ? 0 : limit ? 1 : 2;
 }
 
 static void RCC_pragma(RCC_State *S) {
@@ -1024,7 +1277,10 @@ static void RCC_pragma(RCC_State *S) {
     if (t.k != RCC_T_ID) return;
     if (!strcmp(t.u.id->name, "once")) {
         S->inc[S->ninc - 1].f->once = 1;
-    } else if (!strcmp(t.u.id->name, "push_macro") || !strcmp(t.u.id->name, "pop_macro")) {
+    } else if (!strcmp(t.u.id->name, "GCC")) {
+        RCC_lex(S, &t);
+        if (t.k == RCC_T_ID && !strcmp(t.u.id->name, "system_header")) S->inc[S->ninc - 1].f->sys = 1;
+    } RCC_EXT_PRAGMA(S, t.u.id->name) else if (!strcmp(t.u.id->name, "push_macro") || !strcmp(t.u.id->name, "pop_macro")) {
         int push = t.u.id->name[1] == 'u';
         RCC_SavedMacro **p, *m;
         RCC_Sym *y;
@@ -1091,6 +1347,12 @@ static void RCC_directive(RCC_State *S) {
         RCC_include(S, loc, name, n, q, d[7] == '_', 0);
         goto out;
     }
+    if (!strcmp(d, "embed")) {
+        RCC_since(S, loc, 2023, 9999, 1, "#embed");
+        RCC_embed(S, loc, &t, 0);
+        incl = 1;
+        goto out;
+    }
     if (!strcmp(d, "undef")) {
         RCC_lex(S, &t);
         if (t.k != RCC_T_ID) RCC_error(S, loc, "expected a macro name");
@@ -1102,7 +1364,7 @@ static void RCC_directive(RCC_State *S) {
             RCC_lex(S, &t);
             if (t.k != RCC_T_ID) RCC_error(S, loc, "expected a macro name");
             v = (t.u.id->macro != NULL) == (d[2] == 'd');
-            if (t.u.id == S->id_has_include || t.u.id == S->id_has_next || t.u.id == S->id_has_attr || t.u.id == S->id_has_builtin) v = d[2] == 'd';
+            if (t.u.id == S->id_has_include || t.u.id == S->id_has_next || t.u.id == S->id_has_attr || ((t.u.id == S->id_has_cattr || t.u.id == S->id_has_embed) && !RCC_CXX(S)) || t.u.id == S->id_has_builtin) v = d[2] == 'd';
             if (d[2] == 'n' && !guard0) { in->gs = 1; in->guard = t.u.id; }
         } else {
             v = RCC_eval_if(S);
@@ -1129,6 +1391,7 @@ static void RCC_directive(RCC_State *S) {
     }
     if (!strcmp(d, "error") || !strcmp(d, "warning")) {
         for (e = S->p; *e && *e != '\n'; e++) {}
+        if (*d == 'w') RCC_since(S, loc, 2023, 2023, 1, "#warning");
         if (*d == 'e') RCC_error(S, loc, "#error%.*s", (int)(e - S->p), S->p);
         RCC_warn(S, loc, "#warning%.*s", (int)(e - S->p), S->p);
         S->p = e;
@@ -1168,7 +1431,7 @@ static int RCC_intconst(RCC_State *S, const RCC_Tok *t, uint64_t *v, int *suffix
     *suffix = 0;
     if (*p == '0' && t->len > 1) {
         if (p[1] == 'x' || p[1] == 'X') { base = 16; p += 2; }
-        else if (p[1] == 'b' || p[1] == 'B') { base = 2; p += 2; }
+        else if (p[1] == 'b' || p[1] == 'B') { base = 2; p += 2; RCC_since(S, t->loc, 2023, 2014, 1, "a binary number"); }
         else base = 8;
     }
     if (base != 2) {
@@ -1185,9 +1448,11 @@ static int RCC_intconst(RCC_State *S, const RCC_Tok *t, uint64_t *v, int *suffix
     for (; p < e; p++) {
         if (*p == 'u' || *p == 'U') *suffix |= 1;
         else if (*p == 'l' || *p == 'L') *suffix += 2;
+        else if ((*p | 32) == 'w' && p + 1 < e && p[1] == (*p == 'w' ? 'b' : 'B') && !(*suffix & 14)) { RCC_since(S, t->loc, 2023, 9998, 1, "a number of type _BitInt"); *suffix |= 8; p++; }
         else if (*p == 'i' && e - p == 3) { *suffix += 4; break; } /* i64 */
         else RCC_error(S, t->loc, "invalid number '%.*s'", t->len, t->u.s);
     }
+    if (*suffix >= 4 && *suffix < 8) RCC_since(S, t->loc, 1999, 2011, 1, "a number of type 'long long'");
     *dec = base == 10;
     *v = r;
     return 1;
@@ -1224,15 +1489,21 @@ static uint32_t RCC_getchar(RCC_State *S, const char **pp, int wide, int *raw, u
         c -= '0';
         for (n = 0; n < 2 && *p >= '0' && *p <= '7'; n++) c = c * 8 + *p++ - '0';
         break;
-    case 'x': case 'u': case 'U':
-        n = c == 'x' ? 99 : c == 'u' ? 4 : 8;
-        if (n < 99) *raw = 0;
+    case 'x': case 'u': case 'U': case 'o': {
+        int brace = *p == '{' && c != 'U', base = c == 'o' ? 8 : 16;
+        if (c == 'o' && !brace) RCC_error(S, loc, "expected '{' after '\\o'");
+        n = c == 'x' || brace ? 99 : c == 'u' ? 4 : 8;
+        if (c != 'x' && c != 'o') *raw = 0;
+        if (brace) { RCC_since(S, loc, 9999, 2023, 0, "an escape with '{'"); p++; }
         for (c = 0; n--; p++) {
-            if (*p >= '0' && *p <= '9') c = c * 16 + *p - '0';
-            else if ((*p | 32) >= 'a' && (*p | 32) <= 'f') c = c * 16 + (*p | 32) - 'a' + 10;
+            if (*p >= '0' && *p < '0' + (base < 10 ? base : 10)) c = c * (uint32_t)base + *p - '0';
+            else if (base > 10 && (*p | 32) >= 'a' && (*p | 32) <= 'f') c = c * 16 + (*p | 32) - 'a' + 10;
             else break;
         }
+        if (brace && *p++ != '}') RCC_error(S, loc, "expected '}' at the end of the escape");
         break;
+    }
+    case 'N': if (*p == '{') RCC_error(S, loc, "characters by name are not supported"); /* fall through */
     case '\\': case '\'': case '"': case '?': break;
     default: RCC_warn(S, loc, "unknown escape '\\%c'", (int)c);
     }
@@ -1265,19 +1536,21 @@ static int64_t RCC_charconst(RCC_State *S, const RCC_Tok *t, int *kind) {
 /* ---- predefined macros and built-in headers ---- */
 
 static const char RCC_predef[] =
-    "#define __STDC__ 1\n#define __STDC_VERSION__ 199901L\n#define __STDC_HOSTED__ 1\n"
-    "#define __RCC__ 1\n#define __STDC_NO_ATOMICS__ 1\n#define __STDC_NO_COMPLEX__ 1\n"
-    "#define __STDC_NO_THREADS__ 1\n#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
+    "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n"
+    "#define __RCC__ 1\n"
+    "#define __ATOMIC_RELAXED 0\n#define __ATOMIC_CONSUME 1\n#define __ATOMIC_ACQUIRE 2\n#define __ATOMIC_RELEASE 3\n#define __ATOMIC_ACQ_REL 4\n#define __ATOMIC_SEQ_CST 5\n"
+    "#define __STDC_UTF_16__ 1\n#define __STDC_UTF_32__ 1\n"
     "#define __GNUC__ 4\n#define __GNUC_PATCHLEVEL__ 1\n"
     "#define __CHAR_BIT__ 8\n#define __SCHAR_MAX__ 127\n#define __SHRT_MAX__ 32767\n"
     "#define __INTMAX_MAX__ 9223372036854775807L\n#define __UINTMAX_MAX__ 18446744073709551615UL\n#define __INT_MAX__ 2147483647\n#define __LONG_LONG_MAX__ 9223372036854775807LL\n"
     "#define __SIZEOF_SHORT__ 2\n#define __SIZEOF_INT__ 4\n#define __SIZEOF_LONG_LONG__ 8\n"
     "#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_SIZE_T__ 8\n#define __SIZEOF_PTRDIFF_T__ 8\n"
     "#define __SIZEOF_FLOAT__ 4\n#define __SIZEOF_DOUBLE__ 8\n"
+    "#define __SCHAR_WIDTH__ 8\n#define __SHRT_WIDTH__ 16\n#define __INT_WIDTH__ 32\n#define __LONG_LONG_WIDTH__ 64\n#define __SIZE_WIDTH__ 64\n#define __PTRDIFF_WIDTH__ 64\n#define __INTPTR_WIDTH__ 64\n#define __INTMAX_WIDTH__ 64\n"
     "#define __ORDER_LITTLE_ENDIAN__ 1234\n#define __ORDER_BIG_ENDIAN__ 4321\n"
     "#define __BYTE_ORDER__ 1234\n#define __FLOAT_WORD_ORDER__ 1234\n#define __LITTLE_ENDIAN__ 1\n"
     "#define __INT8_TYPE__ signed char\n#define __INT16_TYPE__ short\n#define __INT32_TYPE__ int\n"
-    "#define __UINT8_TYPE__ unsigned char\n#define __UINT16_TYPE__ unsigned short\n#define __UINT32_TYPE__ unsigned int\n"
+    "#define __UINT8_TYPE__ unsigned char\n#define __UINT16_TYPE__ unsigned short\n#define __UINT32_TYPE__ unsigned int\n#define __UINT_LEAST16_TYPE__ unsigned short\n#define __UINT_LEAST32_TYPE__ unsigned int\n"
     "#define __CHAR16_TYPE__ unsigned short\n#define __CHAR32_TYPE__ unsigned int\n"
     "#define __FLT_RADIX__ 2\n#define __FLT_EVAL_METHOD__ 0\n#define __DECIMAL_DIG__ __LDBL_DECIMAL_DIG__\n"
     "#define __FLT_MANT_DIG__ 24\n#define __FLT_DIG__ 6\n#define __FLT_DECIMAL_DIG__ 9\n#define __FLT_EPSILON__ 1.19209290e-7F\n"
@@ -1286,14 +1559,37 @@ static const char RCC_predef[] =
     "#define __DBL_MANT_DIG__ 53\n#define __DBL_DIG__ 15\n#define __DBL_DECIMAL_DIG__ 17\n#define __DBL_EPSILON__ 2.2204460492503131e-16\n"
     "#define __DBL_MIN__ 2.2250738585072014e-308\n#define __DBL_MAX__ 1.7976931348623157e+308\n"
     "#define __DBL_MIN_EXP__ (-1021)\n#define __DBL_MAX_EXP__ 1024\n#define __DBL_MIN_10_EXP__ (-307)\n#define __DBL_MAX_10_EXP__ 308\n"
-    "#define __USER_LABEL_PREFIX__\n#define __GNUC_STDC_INLINE__ 1\n";
+    "#define __USER_LABEL_PREFIX__\n";
 
 static const char *const RCC_headers[][2] = {
+    {"stdatomic.h",
+     "#pragma once\n#include <stdint.h>\n#include <stddef.h>\n#define __STDC_VERSION_STDATOMIC_H__ 202311L\n"
+     "typedef enum { memory_order_relaxed, memory_order_consume, memory_order_acquire, memory_order_release, memory_order_acq_rel, memory_order_seq_cst } memory_order;\n"
+     "typedef struct { unsigned char __v; } atomic_flag;\n#define ATOMIC_FLAG_INIT {0}\n"
+     "#if __STDC_VERSION__ < 202311L\n#define ATOMIC_VAR_INIT(v) (v)\n#endif\n"
+     "#define __A(t, n) typedef _Atomic(t) atomic_##n;\n"
+     "__A(_Bool, bool) __A(char, char) __A(signed char, schar) __A(unsigned char, uchar) __A(short, short) __A(unsigned short, ushort) __A(int, int) __A(unsigned, uint)\n"
+     "__A(long, long) __A(unsigned long, ulong) __A(long long, llong) __A(unsigned long long, ullong) __A(__CHAR16_TYPE__, char16_t) __A(__CHAR32_TYPE__, char32_t) __A(__WCHAR_TYPE__, wchar_t)\n"
+     "#define __B(n) __A(int_##n##_t, int_##n##_t) __A(uint_##n##_t, uint_##n##_t)\n__B(least8) __B(least16) __B(least32) __B(least64) __B(fast8) __B(fast16) __B(fast32) __B(fast64)\n"
+     "__A(intptr_t, intptr_t) __A(uintptr_t, uintptr_t) __A(size_t, size_t) __A(ptrdiff_t, ptrdiff_t) __A(intmax_t, intmax_t) __A(uintmax_t, uintmax_t)\n#undef __A\n#undef __B\n"
+     "#if __STDC_VERSION__ >= 202311L\ntypedef _Atomic(unsigned char) atomic_char8_t;\n#define ATOMIC_CHAR8_T_LOCK_FREE 2\n#endif\n"
+     "#define ATOMIC_BOOL_LOCK_FREE 2\n#define ATOMIC_CHAR_LOCK_FREE 2\n#define ATOMIC_CHAR16_T_LOCK_FREE 2\n#define ATOMIC_CHAR32_T_LOCK_FREE 2\n#define ATOMIC_WCHAR_T_LOCK_FREE 2\n"
+     "#define ATOMIC_SHORT_LOCK_FREE 2\n#define ATOMIC_INT_LOCK_FREE 2\n#define ATOMIC_LONG_LOCK_FREE 2\n#define ATOMIC_LLONG_LOCK_FREE 2\n#define ATOMIC_POINTER_LOCK_FREE 2\n"
+     "#define kill_dependency(y) (y)\n#define atomic_init(p, v) __atomic_store_n(p, v, 0)\n#define atomic_is_lock_free(p) __atomic_is_lock_free(sizeof *(p), p)\n"
+     "#define atomic_thread_fence(o) __atomic_thread_fence(o)\n#define atomic_signal_fence(o) __atomic_signal_fence(o)\n"
+     "#define atomic_store_explicit __atomic_store_n\n#define atomic_load_explicit __atomic_load_n\n#define atomic_exchange_explicit __atomic_exchange_n\n"
+     "#define atomic_store(p, v) __atomic_store_n(p, v, 5)\n#define atomic_load(p) __atomic_load_n(p, 5)\n#define atomic_exchange(p, v) __atomic_exchange_n(p, v, 5)\n"
+     "#define atomic_compare_exchange_strong_explicit(p, e, v, s, f) __atomic_compare_exchange_n(p, e, v, 0, s, f)\n#define atomic_compare_exchange_weak_explicit(p, e, v, s, f) __atomic_compare_exchange_n(p, e, v, 1, s, f)\n"
+     "#define atomic_compare_exchange_strong(p, e, v) __atomic_compare_exchange_n(p, e, v, 0, 5, 5)\n#define atomic_compare_exchange_weak(p, e, v) __atomic_compare_exchange_n(p, e, v, 1, 5, 5)\n"
+     "#define atomic_fetch_add_explicit __atomic_fetch_add\n#define atomic_fetch_sub_explicit __atomic_fetch_sub\n#define atomic_fetch_or_explicit __atomic_fetch_or\n#define atomic_fetch_xor_explicit __atomic_fetch_xor\n#define atomic_fetch_and_explicit __atomic_fetch_and\n"
+     "#define atomic_fetch_add(p, v) __atomic_fetch_add(p, v, 5)\n#define atomic_fetch_sub(p, v) __atomic_fetch_sub(p, v, 5)\n#define atomic_fetch_or(p, v) __atomic_fetch_or(p, v, 5)\n#define atomic_fetch_xor(p, v) __atomic_fetch_xor(p, v, 5)\n#define atomic_fetch_and(p, v) __atomic_fetch_and(p, v, 5)\n"
+     "#define atomic_flag_test_and_set_explicit __atomic_test_and_set\n#define atomic_flag_clear_explicit __atomic_clear\n#define atomic_flag_test_and_set(p) __atomic_test_and_set(p, 5)\n#define atomic_flag_clear(p) __atomic_clear(p, 5)\n"},
     {"stddef.h",
      "#ifndef _RCC_STDDEF_H\n#ifndef __need_wint_t\n#if !defined __need_size_t && !defined __need_ptrdiff_t && !defined __need_wchar_t && !defined __need_NULL\n"
      "#define _RCC_STDDEF_H\n#define offsetof(t, m) __builtin_offsetof(t, m)\ntypedef long double max_align_t;\n#endif\n"
      "#ifndef _SIZE_T_DEFINED\n#define _SIZE_T_DEFINED\ntypedef __SIZE_TYPE__ size_t;\n#endif\n"
      "#ifndef _PTRDIFF_T_DEFINED\n#define _PTRDIFF_T_DEFINED\ntypedef __PTRDIFF_TYPE__ ptrdiff_t;\n#endif\n"
+     "#if __STDC_VERSION__ >= 202311L && !defined __cplusplus && defined _RCC_STDDEF_H\n#define __STDC_VERSION_STDDEF_H__ 202311L\ntypedef typeof(nullptr) nullptr_t;\n#define unreachable() __builtin_unreachable()\n#endif\n"
      "#ifndef _WCHAR_T_DEFINED\n#define _WCHAR_T_DEFINED\n#ifndef __cplusplus\ntypedef __WCHAR_TYPE__ wchar_t;\n#endif\n#endif\n"
      "#undef NULL\n#ifdef __cplusplus\n#define NULL __null\n#else\n#define NULL ((void *)0)\n#endif\n#endif\n"
      "#if defined __need_wint_t || defined _WIN32\n#ifndef _WINT_T\n#define _WINT_T\ntypedef __WINT_TYPE__ wint_t;\n#ifdef _WIN32\ntypedef unsigned short wctype_t;\n#endif\n#endif\n#endif\n"
@@ -1305,18 +1601,77 @@ static const char *const RCC_headers[][2] = {
      "#define va_start(a, ...) __builtin_va_start(a, 0)\n#define va_end(a) __builtin_va_end(a)\n"
      "#define va_arg(a, t) __builtin_va_arg(a, t)\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n"
      "#endif\n#endif\n#undef __need___va_list\n"},
+    {"stdckdint.h",
+     "#pragma once\n#define __STDC_VERSION_STDCKDINT_H__ 202311L\n#define ckd_add(r, a, b) ((_Bool)__builtin_add_overflow(a, b, r))\n"
+     "#define ckd_sub(r, a, b) ((_Bool)__builtin_sub_overflow(a, b, r))\n#define ckd_mul(r, a, b) ((_Bool)__builtin_mul_overflow(a, b, r))\n"},
+    {"stdbit.h",
+     "#pragma once\n#define __STDC_VERSION_STDBIT_H__ 202311L\n#include <stdint.h>\n#include <stddef.h>\n"
+     "#define __STDC_ENDIAN_LITTLE__ 1234\n#define __STDC_ENDIAN_BIG__ 4321\n#define __STDC_ENDIAN_NATIVE__ 1234\n#define __W (int)(sizeof x * 8)\n#define __F(n, s) static inline unsigned stdc_##n##_##s\n"
+     "#define __T(T, s) __F(leading_zeros, s)(T x) { return x ? __builtin_clzll(x) - 64 + __W : __W; }\\\n"
+     "__F(leading_ones, s)(T x) { return stdc_leading_zeros_##s((T)~x); }\\\n__F(trailing_zeros, s)(T x) { return x ? __builtin_ctzll(x) : __W; }\\\n"
+     "__F(trailing_ones, s)(T x) { return stdc_trailing_zeros_##s((T)~x); }\\\n__F(first_leading_one, s)(T x) { return x ? stdc_leading_zeros_##s(x) + 1 : 0; }\\\n"
+     "__F(first_leading_zero, s)(T x) { return stdc_first_leading_one_##s((T)~x); }\\\n__F(first_trailing_one, s)(T x) { return x ? __builtin_ctzll(x) + 1 : 0; }\\\n"
+     "__F(first_trailing_zero, s)(T x) { return stdc_first_trailing_one_##s((T)~x); }\\\n__F(count_ones, s)(T x) { return __builtin_popcountll(x); }\\\n"
+     "__F(count_zeros, s)(T x) { return stdc_count_ones_##s((T)~x); }\\\nstatic inline _Bool stdc_has_single_bit_##s(T x) { return x && !(x & (x - 1)); }\\\n"
+     "__F(bit_width, s)(T x) { return x ? 64 - __builtin_clzll(x) : 0; }\\\nstatic inline T stdc_bit_floor_##s(T x) { return x ? (T)(1ull << (63 - __builtin_clzll(x))) : 0; }\\\n"
+     "static inline T stdc_bit_ceil_##s(T x) { return x < 2 ? 1 : (T)(2ull << (63 - __builtin_clzll(x - 1ull))); }\n"
+     "__T(unsigned char, uc) __T(unsigned short, us) __T(unsigned, ui) __T(unsigned long, ul) __T(unsigned long long, ull)\n#undef __T\n#undef __F\n#undef __W\n"
+     "#define __SG(f, x) _Generic((x), unsigned char: f##_uc, unsigned short: f##_us, unsigned: f##_ui, unsigned long: f##_ul, default: f##_ull)(x)\n"
+     "#define stdc_leading_zeros(x) __SG(stdc_leading_zeros, x)\n#define stdc_leading_ones(x) __SG(stdc_leading_ones, x)\n#define stdc_trailing_zeros(x) __SG(stdc_trailing_zeros, x)\n"
+     "#define stdc_trailing_ones(x) __SG(stdc_trailing_ones, x)\n#define stdc_first_leading_zero(x) __SG(stdc_first_leading_zero, x)\n#define stdc_first_leading_one(x) __SG(stdc_first_leading_one, x)\n"
+     "#define stdc_first_trailing_zero(x) __SG(stdc_first_trailing_zero, x)\n#define stdc_first_trailing_one(x) __SG(stdc_first_trailing_one, x)\n#define stdc_count_zeros(x) __SG(stdc_count_zeros, x)\n"
+     "#define stdc_count_ones(x) __SG(stdc_count_ones, x)\n#define stdc_has_single_bit(x) __SG(stdc_has_single_bit, x)\n#define stdc_bit_width(x) __SG(stdc_bit_width, x)\n"
+     "#define stdc_bit_floor(x) __SG(stdc_bit_floor, x)\n#define stdc_bit_ceil(x) __SG(stdc_bit_ceil, x)\n"},
     {"stdbool.h",
-     "#pragma once\n#define bool _Bool\n#define true 1\n#define false 0\n#define __bool_true_false_are_defined 1\n"},
+     "#pragma once\n#if !defined __cplusplus && __STDC_VERSION__ < 202311L\n#define bool _Bool\n#define true 1\n#define false 0\n#endif\n#define __bool_true_false_are_defined 1\n"},
+    {"complex.h", /* glibc wants a newer GCC for CMPLX */
+     "#include_next <complex.h>\n#if !defined __cplusplus && __STDC_VERSION__ >= 201112L && !defined CMPLX\n#define CMPLX(x, y) __builtin_complex((double)(x), (double)(y))\n"
+     "#define CMPLXF(x, y) __builtin_complex((float)(x), (float)(y))\n#define CMPLXL(x, y) __builtin_complex((long double)(x), (long double)(y))\n#endif\n"},
+    {"tgmath.h", /* __TP: the type an argument counts as */
+     "#ifdef __cplusplus\n#if __has_include_next(<tgmath.h>)\n#include_next <tgmath.h>\n#endif\n#else\n#pragma once\n#include <math.h>\n#include <complex.h>\n"
+     "#define __TP(x) _Generic((x), float: 0.F, long double: 0.L, float _Complex: 0.iF, double _Complex: 0.i, long double _Complex: 0.iL, default: 0.)\n"
+     "#define __R(F, t) _Generic(t, float: F##f, long double: F##l, default: F)\n#define __R1(f, x) __R(f, __TP(x))(x)\n#define __R2(f, x, y) __R(f, __TP(x) + __TP(y))(x, y)\n"
+     "#define __Z(F, c, t) _Generic(t, float: F##f, long double: F##l, float _Complex: c##f, double _Complex: c, long double _Complex: c##l, default: F)\n#define __Z1(f, x) __Z(f, c##f, __TP(x))(x)\n"
+     "#define __C1(F, x) _Generic(__TP(x), float: F##f, float _Complex: F##f, long double: F##l, long double _Complex: F##l, default: F)(x)\n"
+     "#define acos(x) __Z1(acos, x)\n#define asin(x) __Z1(asin, x)\n#define atan(x) __Z1(atan, x)\n#define acosh(x) __Z1(acosh, x)\n"
+     "#define asinh(x) __Z1(asinh, x)\n#define atanh(x) __Z1(atanh, x)\n#define cos(x) __Z1(cos, x)\n#define sin(x) __Z1(sin, x)\n"
+     "#define tan(x) __Z1(tan, x)\n#define cosh(x) __Z1(cosh, x)\n#define sinh(x) __Z1(sinh, x)\n#define tanh(x) __Z1(tanh, x)\n"
+     "#define exp(x) __Z1(exp, x)\n#define log(x) __Z1(log, x)\n#define sqrt(x) __Z1(sqrt, x)\n"
+     "#define carg(x) __C1(carg, x)\n#define cimag(x) __C1(cimag, x)\n#define conj(x) __C1(conj, x)\n#define cproj(x) __C1(cproj, x)\n"
+     "#define creal(x) __C1(creal, x)\n"
+     "#define cbrt(x) __R1(cbrt, x)\n#define ceil(x) __R1(ceil, x)\n#define erf(x) __R1(erf, x)\n#define erfc(x) __R1(erfc, x)\n"
+     "#define exp2(x) __R1(exp2, x)\n#define expm1(x) __R1(expm1, x)\n#define floor(x) __R1(floor, x)\n#define ilogb(x) __R1(ilogb, x)\n"
+     "#define lgamma(x) __R1(lgamma, x)\n#define llrint(x) __R1(llrint, x)\n#define llround(x) __R1(llround, x)\n#define log10(x) __R1(log10, x)\n"
+     "#define log1p(x) __R1(log1p, x)\n#define log2(x) __R1(log2, x)\n#define logb(x) __R1(logb, x)\n#define lrint(x) __R1(lrint, x)\n"
+     "#define lround(x) __R1(lround, x)\n#define nearbyint(x) __R1(nearbyint, x)\n#define rint(x) __R1(rint, x)\n#define round(x) __R1(round, x)\n"
+     "#define tgamma(x) __R1(tgamma, x)\n#define trunc(x) __R1(trunc, x)\n"
+     "#define atan2(x, y) __R2(atan2, x, y)\n#define copysign(x, y) __R2(copysign, x, y)\n#define fdim(x, y) __R2(fdim, x, y)\n"
+     "#define fmax(x, y) __R2(fmax, x, y)\n#define fmin(x, y) __R2(fmin, x, y)\n#define fmod(x, y) __R2(fmod, x, y)\n#define hypot(x, y) __R2(hypot, x, y)\n"
+     "#define nextafter(x, y) __R2(nextafter, x, y)\n#define remainder(x, y) __R2(remainder, x, y)\n"
+     "#define fabs(x) __Z(fabs, cabs, __TP(x))(x)\n#define pow(x, y) __Z(pow, cpow, __TP(x) + __TP(y))(x, y)\n#define fma(x, y, z) __R(fma, __TP(x) + __TP(y) + __TP(z))(x, y, z)\n"
+     "#define frexp(x, p) __R(frexp, __TP(x))(x, p)\n#define ldexp(x, n) __R(ldexp, __TP(x))(x, n)\n#define scalbn(x, n) __R(scalbn, __TP(x))(x, n)\n#define scalbln(x, n) __R(scalbln, __TP(x))(x, n)\n"
+     "#define nexttoward(x, y) __R(nexttoward, __TP(x))(x, y)\n#define remquo(x, y, p) __R(remquo, __TP(x) + __TP(y))(x, y, p)\n#if __STDC_VERSION__ >= 202311L\n"
+     "#define acospi(x) __R1(acospi, x)\n#define asinpi(x) __R1(asinpi, x)\n#define atanpi(x) __R1(atanpi, x)\n#define cospi(x) __R1(cospi, x)\n"
+     "#define sinpi(x) __R1(sinpi, x)\n#define tanpi(x) __R1(tanpi, x)\n#define exp10(x) __R1(exp10, x)\n#define exp10m1(x) __R1(exp10m1, x)\n"
+     "#define exp2m1(x) __R1(exp2m1, x)\n#define log10p1(x) __R1(log10p1, x)\n#define log2p1(x) __R1(log2p1, x)\n#define logp1(x) __R1(logp1, x)\n"
+     "#define rsqrt(x) __R1(rsqrt, x)\n#define roundeven(x) __R1(roundeven, x)\n#define nextup(x) __R1(nextup, x)\n#define nextdown(x) __R1(nextdown, x)\n"
+     "#define llogb(x) __R1(llogb, x)\n"
+     "#define atan2pi(x, y) __R2(atan2pi, x, y)\n#define fmaximum(x, y) __R2(fmaximum, x, y)\n#define fminimum(x, y) __R2(fminimum, x, y)\n"
+     "#define fmaximum_mag(x, y) __R2(fmaximum_mag, x, y)\n#define fminimum_mag(x, y) __R2(fminimum_mag, x, y)\n"
+     "#define fmaximum_num(x, y) __R2(fmaximum_num, x, y)\n#define fminimum_num(x, y) __R2(fminimum_num, x, y)\n"
+     "#define fmaximum_mag_num(x, y) __R2(fmaximum_mag_num, x, y)\n#define fminimum_mag_num(x, y) __R2(fminimum_mag_num, x, y)\n"
+     "#define powr(x, y) __R2(powr, x, y)\n"
+     "#endif\n#endif\n"},
     {"x86intrin.h", "#pragma once\n"}, /* there are no vector types, but <windows.h> includes these */
     {"emmintrin.h", "#pragma once\n"},
     {"mm_malloc.h",
      "#pragma once\n#ifdef _WIN32\n#define _mm_malloc(n, a) __mingw_aligned_malloc(n, a)\n#define _mm_free(p) __mingw_aligned_free(p)\n"
      "#else\n#include <stdlib.h>\n#define _mm_malloc(n, a) aligned_alloc(a, n)\n#define _mm_free(p) free(p)\n#endif\n"},
-    {"stdalign.h", "#pragma once\n#define alignas _Alignas\n#define alignof _Alignof\n"},
-    {"stdnoreturn.h", "#pragma once\n#define noreturn _Noreturn\n"},
+    {"stdalign.h", "#pragma once\n#if !defined __cplusplus && __STDC_VERSION__ < 202311L\n#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n#endif\n"},
+    {"stdnoreturn.h", "#pragma once\n#ifndef __cplusplus\n#define noreturn _Noreturn\n#endif\n"},
     {"iso646.h",
-     "#pragma once\n#define and &&\n#define and_eq &=\n#define bitand &\n#define bitor |\n#define compl ~\n#define not !\n"
-     "#define not_eq !=\n#define or ||\n#define or_eq |=\n#define xor ^\n#define xor_eq ^=\n"},
+     "#pragma once\n#ifndef __cplusplus\n#define and &&\n#define and_eq &=\n#define bitand &\n#define bitor |\n#define compl ~\n#define not !\n"
+     "#define not_eq !=\n#define or ||\n#define or_eq |=\n#define xor ^\n#define xor_eq ^=\n#endif\n"},
     {"float.h",
      "#pragma once\n#define FLT_RADIX 2\n#define FLT_EVAL_METHOD 0\n#define FLT_ROUNDS 1\n#define DECIMAL_DIG __DECIMAL_DIG__\n"
      "#define FLT_MANT_DIG __FLT_MANT_DIG__\n#define FLT_DIG __FLT_DIG__\n#define FLT_EPSILON __FLT_EPSILON__\n#define FLT_MIN __FLT_MIN__\n#define FLT_MAX __FLT_MAX__\n"
@@ -1325,7 +1680,10 @@ static const char *const RCC_headers[][2] = {
      "#define DBL_MIN_EXP __DBL_MIN_EXP__\n#define DBL_MAX_EXP __DBL_MAX_EXP__\n#define DBL_MIN_10_EXP __DBL_MIN_10_EXP__\n#define DBL_MAX_10_EXP __DBL_MAX_10_EXP__\n"
      "#define LDBL_MANT_DIG __LDBL_MANT_DIG__\n#define LDBL_DIG __LDBL_DIG__\n#define LDBL_EPSILON __LDBL_EPSILON__\n#define LDBL_MIN __LDBL_MIN__\n#define LDBL_MAX __LDBL_MAX__\n"
      "#define LDBL_MIN_EXP __LDBL_MIN_EXP__\n#define LDBL_MAX_EXP __LDBL_MAX_EXP__\n#define LDBL_MIN_10_EXP __LDBL_MIN_10_EXP__\n#define LDBL_MAX_10_EXP __LDBL_MAX_10_EXP__\n"
-     "#define FLT_DECIMAL_DIG 9\n#define DBL_DECIMAL_DIG 17\n#define LDBL_DECIMAL_DIG __LDBL_DECIMAL_DIG__\n#define FLT_TRUE_MIN 1.40129846e-45F\n#define DBL_TRUE_MIN 4.9406564584124654e-324\n"},
+     "#define FLT_DECIMAL_DIG 9\n#define DBL_DECIMAL_DIG 17\n#define LDBL_DECIMAL_DIG __LDBL_DECIMAL_DIG__\n#define FLT_TRUE_MIN 1.40129846e-45F\n#define DBL_TRUE_MIN 4.9406564584124654e-324\n"
+     "#define LDBL_TRUE_MIN (LDBL_MIN * LDBL_EPSILON)\n#define FLT_HAS_SUBNORM 1\n#define DBL_HAS_SUBNORM 1\n#define LDBL_HAS_SUBNORM 1\n"
+     "#if __STDC_VERSION__ >= 202311L\n#define __STDC_VERSION_FLOAT_H__ 202311L\n#define FLT_NORM_MAX FLT_MAX\n#define DBL_NORM_MAX DBL_MAX\n#define LDBL_NORM_MAX LDBL_MAX\n"
+     "#define FLT_IS_IEC_60559 1\n#define DBL_IS_IEC_60559 1\n#define LDBL_IS_IEC_60559 1\n#undef INFINITY\n#undef NAN\n#define INFINITY (__builtin_inff())\n#define NAN (__builtin_nanf(\"\"))\n#endif\n"},
     {"limits.h",
      "#pragma once\n#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n"
      "#ifdef __CHAR_UNSIGNED__\n#define CHAR_MIN 0\n#define CHAR_MAX 255\n#else\n#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#endif\n"
@@ -1333,6 +1691,8 @@ static const char *const RCC_headers[][2] = {
      "#define LONG_MIN (-LONG_MAX - 1L)\n#define LONG_MAX __LONG_MAX__\n#define ULONG_MAX (LONG_MAX * 2UL + 1UL)\n"
      "#define LLONG_MIN (-LLONG_MAX - 1LL)\n#define LLONG_MAX 9223372036854775807LL\n#define ULLONG_MAX 18446744073709551615ULL\n"
      "#define LONG_LONG_MIN LLONG_MIN\n#define LONG_LONG_MAX LLONG_MAX\n#define ULONG_LONG_MAX ULLONG_MAX\n"
+     "#if __STDC_VERSION__ >= 202311L\n#define __STDC_VERSION_LIMITS_H__ 202311L\n#define BITINT_MAXWIDTH 64\n#define BOOL_WIDTH 1\n#define BOOL_MAX 1\n#define CHAR_WIDTH 8\n#define SCHAR_WIDTH 8\n#define UCHAR_WIDTH 8\n#define SHRT_WIDTH 16\n#define USHRT_WIDTH 16\n#define INT_WIDTH 32\n#define UINT_WIDTH 32\n"
+     "#define LONG_WIDTH (__SIZEOF_LONG__ * 8)\n#define ULONG_WIDTH (__SIZEOF_LONG__ * 8)\n#define LLONG_WIDTH 64\n#define ULLONG_WIDTH 64\n#endif\n"
      "#if __RCC_NEXT_LIMITS\n#define _GCC_LIMITS_H_\n#include_next <limits.h>\n#endif\n"}};
 
 static const char *RCC_builtin_header(const char *name, int len) {
@@ -1345,23 +1705,30 @@ static const char *RCC_builtin_header(const char *name, int len) {
 /* Builds the text of all target-dependent predefined macros. */
 static void RCC_target_defs(RCC_State *S, RCC_Buf *b) {
     static const char *const oses[] = {
-        "#define __linux__ 1\n#define __linux 1\n#define __unix__ 1\n#define __unix 1\n#define linux 1\n#define unix 1\n#define __gnu_linux__ 1\n#define __ELF__ 1\n#define __RCC_NEXT_LIMITS 1\n",
+        "#define __linux__ 1\n#define __linux 1\n#define __unix__ 1\n#define __unix 1\n#define __gnu_linux__ 1\n#define __ELF__ 1\n#define __RCC_NEXT_LIMITS 1\n",
         "#define __APPLE__ 1\n#define __MACH__ 1\n#define __APPLE_CC__ 6000\n#define __DYNAMIC__ 1\n#define __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ 110000\n"
-        "#define __RCC_NEXT_LIMITS 1\n#define __has_feature(x) 0\n#define __has_extension(x) 0\n#define TARGET_OS_MAC 1\n",
+        "#define __RCC_NEXT_LIMITS 1\n#define __has_feature(x) 0\n#define __has_extension(x) 0\n#define TARGET_OS_MAC 1\n#define __STDC_NO_THREADS__ 1\n",
         "#define _WIN32 1\n#define _WIN64 1\n#define WIN32 1\n#define __MINGW32__ 1\n#define __MINGW64__ 1\n#define __MSVCRT__ 1\n#define __declspec(x) __attribute__((x))\n"
-        "#define __cdecl\n#define __stdcall\n#define __fastcall\n#define _cdecl\n#define _stdcall\n#define __USE_MINGW_ANSI_STDIO 1\n#define __RCC_NEXT_LIMITS 0\n"};
+        "#define __cdecl\n#define __stdcall\n#define __fastcall\n#define _cdecl\n#define _stdcall\n#define __USE_MINGW_ANSI_STDIO 1\n#define __STDC_NO_THREADS__ 1\n#define __RCC_NEXT_LIMITS 0\n"};
     int l64 = S->longsize == 8;
+    static const struct { short year; const char *def; } vs[] = {{1995, "199409"}, {1999, "199901"}, {2011, "201112"}, {2017, "201710"}, {2023, "202311"}};
+    int i;
     RCC_puts(S, b, RCC_predef);
+    if (!RCC_CXX(S)) for (i = 0; i < 5; i++) if (S->std == vs[i].year) { RCC_puts(S, b, "#define __STDC_VERSION__ "); RCC_puts(S, b, vs[i].def); RCC_puts(S, b, "L\n"); }
+    if (!RCC_CXX(S)) RCC_puts(S, b, S->std < 1999 ? "#define __GNUC_GNU_INLINE__ 1\n" : "#define __GNUC_STDC_INLINE__ 1\n");
+    if (!RCC_CXX(S) && S->std >= 2023) RCC_puts(S, b, "#define __STDC_EMBED_NOT_FOUND__ 0\n#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
+    if (!S->gnu) RCC_puts(S, b, "#define __STRICT_ANSI__ 1\n");
     RCC_puts(S, b, oses[S->os]);
+    if (S->gnu && S->os == RCC_LINUX) RCC_puts(S, b, "#define linux 1\n#define unix 1\n");
     RCC_puts(S, b, S->arch == RCC_X64 ? "#define __x86_64__ 1\n#define __x86_64 1\n#define __amd64__ 1\n#define __amd64 1\n#define __SSE__ 1\n#define __SSE2__ 1\n#define __k8__ 1\n"
                                        : "#define __aarch64__ 1\n#define __AARCH64EL__ 1\n#define __ARM_ARCH 8\n#define __ARM_64BIT_STATE 1\n");
     /* system headers describe vector registers as 128-bit integers, which rcc does not have otherwise */
     if (S->arch == RCC_ARM64) RCC_puts(S, b, "#define __u128 __uint128_t\n#define __uint128_t struct { unsigned long long __v[2] __attribute__((aligned(16))); }\n");
     if (S->arch == RCC_ARM64 && S->os == RCC_MACOS) RCC_puts(S, b, "#define __arm64__ 1\n#define __arm64 1\n");
     if (S->unsigned_char) RCC_puts(S, b, "#define __CHAR_UNSIGNED__ 1\n");
-    RCC_puts(S, b, l64 ? "#define _LP64 1\n#define __LP64__ 1\n#define __LONG_MAX__ 9223372036854775807L\n#define __SIZEOF_LONG__ 8\n#define __SIZE_TYPE__ long unsigned int\n"
+    RCC_puts(S, b, l64 ? "#define _LP64 1\n#define __LP64__ 1\n#define __LONG_MAX__ 9223372036854775807L\n#define __SIZEOF_LONG__ 8\n#define __LONG_WIDTH__ 64\n#define __SIZE_TYPE__ long unsigned int\n"
                          "#define __PTRDIFF_TYPE__ long int\n#define __INTPTR_TYPE__ long int\n#define __UINTPTR_TYPE__ long unsigned int\n"
-                       : "#define __LONG_MAX__ 2147483647L\n#define __SIZEOF_LONG__ 4\n#define __SIZE_TYPE__ long long unsigned int\n"
+                       : "#define __LONG_MAX__ 2147483647L\n#define __SIZEOF_LONG__ 4\n#define __LONG_WIDTH__ 32\n#define __SIZE_TYPE__ long long unsigned int\n"
                          "#define __PTRDIFF_TYPE__ long long int\n#define __INTPTR_TYPE__ long long int\n#define __UINTPTR_TYPE__ long long unsigned int\n");
     RCC_puts(S, b, l64 && S->os == RCC_LINUX ? "#define __INT64_TYPE__ long int\n#define __UINT64_TYPE__ long unsigned int\n#define __INTMAX_TYPE__ long int\n#define __UINTMAX_TYPE__ long unsigned int\n#define __INT64_C(c) c##L\n#define __UINT64_C(c) c##UL\n"
                                              : "#define __INT64_TYPE__ long long int\n#define __UINT64_TYPE__ long long unsigned int\n");
@@ -1392,7 +1759,8 @@ static void RCC_pp_start(RCC_State *S, const char *path, char *buf, size_t size)
     RCC_File *f;
     int i;
     for (i = 0; i <= S->msyms; i++)
-        for (y = S->syms[i]; y; y = y->next) { y->macro = NULL; y->decl = NULL; y->tag = NULL; y->labelfn = 0; }
+        for (y = S->syms[i]; y; y = y->next) { y->macro = NULL; y->decl = NULL; y->tag = NULL; y->labelfn = 0; y->later = 0; }
+    if (!RCC_CXX(S)) RCC_stdkeywords(S);
     for (f = S->files; f; f = f->next) { f->guard = NULL; f->once = 0; }
     for (i = 0; i < 5; i++) {
         y = RCC_intern(S, names[i]);
@@ -1406,10 +1774,13 @@ static void RCC_pp_start(RCC_State *S, const char *path, char *buf, size_t size)
     S->replay = NULL;
     S->saved = NULL;
     f = RCC_new_file(S, RCC_strn(S, path, strlen(path)), buf, size);
+    f->dir = -1;
     RCC_push_file(S, f);
     RCC_target_defs(S, &b);
     RCC_putz(S, &b, "");
-    RCC_push_file(S, RCC_new_file(S, "<predefined>", b.p, b.n - 1));
+    f = RCC_new_file(S, "<predefined>", b.p, b.n - 1);
+    f->sys = 1;
+    RCC_push_file(S, f);
 }
 
 /* Writes the preprocessed source, for -E. */

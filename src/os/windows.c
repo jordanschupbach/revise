@@ -253,6 +253,7 @@ static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
         if (s == -2) continue;
         nm = RCC_coffstr(S, d, q);
         if (sec == RCC_TDATA || sec == RCC_TBSS) type = RCC_ST_TLS;
+        if ((cls == 3 || cls == 6) && sec < 0) continue; /* the jump table of a dropped function may name it */
         if (cls == 3 || cls == 6) { sym[k] = RCC_newsym(S, nm, s == -1 ? RCC_SEC_ABS : sec > 0 ? sec : 0, val, 0, RCC_LOCAL, type); continue; }
         if (cls != 2 && cls != 105) continue;
         sym[k] = RCC_global(S, nm);
@@ -291,7 +292,7 @@ static void RCC_loadcoff(RCC_State *S, const char *path, char *d, size_t n) {
             uint64_t off = base[i] + RCC_rd(r, 4);
             char *at = S->sec[map[i]].d.p + off;
             int64_t add;
-            if (!t) continue;
+            if (!t || !sy) continue;
             add = t == 1 ? (int64_t)RCC_rd(at, 8) : (int32_t)RCC_rd(at, 4);
             if (t >= 4 && t <= 9) { ty = RCC_R_PC32; add -= t; }
             else ty = t == 1 ? RCC_R_ABS64 : t == 2 ? RCC_R_ABS32 : t == 3 ? RCC_R_IMGREL : t == 11 ? RCC_R_SECREL : 0;
@@ -361,7 +362,6 @@ static const char RCC_winstart[] =
     "void mainCRTStartup(void) { int n, m = 0; char **a, **e; _fpreset(); __set_app_type(APP); __getmainargs(&n, &a, &e, 0, &m); atexit(fini); init(); n = main(n, a, e); END; exit(n); }\n"
     "#endif\n";
 
-static void RCC_dosource(RCC_State *S, const char *path, const char *src);
 
 static void RCC_crtlibs(RCC_State *S) {
     static const char *const libs[] = {"mingwex", "mingw32", "gcc", "msvcrt", "moldname", "kernel32"};
@@ -556,6 +556,7 @@ static void RCC_pe_exe(RCC_State *S, const char *path) {
     uint64_t base = S->shared ? 0x180000000 : 0x140000000, addr = base + 0x1000, off = 0x400, va[4] = {0}, foff[4] = {0}, fsz[4] = {0}, msz[4] = {0}, tstart = 0, tend = 0, tzero = 0;
     char *h;
     S->pie = 1;
+    RCC_runtime(S);
     RCC_winlibs(S, 1);
     RCC_pe_bind(S);
     RCC_weakdefaults(S);

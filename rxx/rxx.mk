@@ -22,12 +22,17 @@ test-rxx-bootstrap: $(B)/rcc
 test-rxx-api: $(B)/rcc $(B)/rxx.h
 	$(B)/rcc tests/cxxapi.c -o $(B)/cxxapi && $(B)/cxxapi
 
+# which version of C++ has which feature
+test-rxx-std: $(B)/r++
+	bash tests/std/run.sh $(B)/r++ c++ $(B)
+
 # the expected output comes from g++ and clang++: see tests/cxx.sh
-test-rxx: $(B)/r++ $(B)/test test-rxx-api test-rxx-bootstrap
+test-rxx: $(B)/r++ $(B)/test test-rxx-api test-rxx-bootstrap test-rxx-std
 	@mkdir -p $(B)/cxx
 	$(B)/test -rcc "$(LIMIT) $(B)/r++" -tmp $(B)/cxx -wrap "$(LIMIT)" $(RXXTESTS)
 	$(B)/test -rcc "$(LIMIT) $(B)/r++" -tmp $(B)/cxx -wrap "$(LIMIT)" $(TESTS)
 	bash tests/cxxlink.sh $(B)/r++ $(B)
+	bash tests/cxxmodules.sh $(B)/r++ $(B)
 	bash tests/cxxcross.sh $(B)/r++ $(B)
 
 # fmt, nlohmann/json, pugixml and doctest: the results must be those of g++, except for
@@ -58,4 +63,4 @@ bench-rxx:
 fuzz-rxx: $(B)/r++
 	FUZZCXX=g++ bash tests/fuzz.sh "$(B)/r++ -Wno-narrowing" $(B)/fuzzcxx $(SEEDS)
 
-.PHONY: r++ test-rxx-api test-rxx-bootstrap test-rxx test-rxx-projects check-rxx-warnings check-rxx-sanitize bench-rxx fuzz-rxx
+.PHONY: r++ test-rxx-std test-rxx-api test-rxx-bootstrap test-rxx test-rxx-projects check-rxx-warnings check-rxx-sanitize bench-rxx fuzz-rxx
