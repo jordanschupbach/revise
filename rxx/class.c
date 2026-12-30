@@ -154,14 +154,13 @@ known:
     if (b.tags) d->tags = b.tags;
     if (b.align > d->align) d->align = b.align;
     if (b.weak || b.hidden) d->hidden |= b.hidden;
-    if (S->x->expl && !S->x->c.local) c->intmpl = 0; /* an explicit specialization is a class like any other */
+    if (S->x->expl && !S->x->c.local) { c->intmpl = 0; if (S->tok.k == ';') c->expl = 1; } /* an explicit specialization is a class like any other */
     if (def) {
         if (c->ty->rec->complete || c->d->building || c->lazy) RCC_xredef(S, loc, RCC_xtystr(S, c->ty));
         c->dflacc = (uint8_t)isclass;
         c->d->start = RCC_POS(S);
         if (a && id.y && !id.qual && !id.ty && !S->x->c.local && !S->x->c.dep && !a->isfriend && c->intmpl && !c->lazy) {
-            RCC_Tok *e = c->d->start;
-            while (e->k != '{' && e->k != RCC_T_EOF) e++;
+            RCC_Tok *e = RCC_xclassbrace(c->d->start);
             if (e->k == '{' && e[e->len + 1].k == ';') { /* only read when it is needed */
                 c->lazy = c->d->start;
                 RCC_xseek(S, e + e->len + 1);
@@ -224,6 +223,8 @@ static void RCC_xaddvirtual(RCC_State *S, RCC_Cls *c, RCC_Decl *d) {
     for (i = 0; i < c->nbase && !o; i++) if (RCC_xclsof(c->base[i].ty)->dyn) o = RCC_xoverridden(RCC_xclsof(c->base[i].ty), d);
     if (o) {
         if (o->final_) RCC_error(S, d->loc, "'%s' overrides a final function", RCC_xdeclstr(S, d));
+        if (d->contok) RCC_error(S, d->loc, "contracts on a virtual function");
+        if (!d->implicit && (o->imm ? !d->imm : d->imm && !S->x->nrefl)) RCC_error(S, d->loc, "'%s' overrides a function that is%s 'consteval'", RCC_xdeclstr(S, d), o->imm ? "" : " not");
         d->virt = 1;
     } else if (d->ovr) RCC_error(S, d->loc, "'%s' does not override anything", RCC_xdeclstr(S, d));
     if (!d->virt) return;
@@ -247,7 +248,10 @@ static RCC_Field *RCC_xaddfield(RCC_State *S, RCC_Cls *c, RCC_Sym *name, RCC_Typ
 static RCC_Decl *RCC_xfielddecl(RCC_State *S, RCC_Cls *c, RCC_Field *f, RCC_Decl *in) {
     RCC_Decl *d = RCC_xnewdecl(S, RCC_D_FIELD, f->name, f->ty);
     RCC_Name *n = RCC_xentry(S, c->sc, f->name, 0);
-    if (n && n->d && n->d->kind != RCC_D_TYPEDEF) RCC_error(S, f->loc, "'%s' is already a member", f->name->name);
+    if (n && ((n->d && n->d->kind != RCC_D_TYPEDEF) || (n->fn && RCC_xnameless(S, d)))) {
+        if (!RCC_xnameless(S, d)) RCC_error(S, f->loc, "'%s' is already a member", f->name->name);
+        d->twice = 1;
+    }
     d->sc = c->sc;
     d->fld = f;
     d->alt = in;
@@ -357,6 +361,32 @@ static int RCC_xaccdecl(RCC_Tok *p) { /* A::x; */
     }
 }
 
+/* friend A, B..., C; The current token is the first type. Returns 0 if this is something else. */
+static int RCC_xfriendlist(RCC_State *S, RCC_Cls *c) {
+    RCC_Tok *p = RCC_POS(S), *e = RCC_xelemend(S, p), *q;
+    RCC_Decl a;
+    int i, n, old = S->x->c.pidx;
+    if (e->k != ',' && !(e->k == ';' && e[-1].k == RCC_T_ELLIPSIS)) return 0;
+    for (q = p; q < e; q++) if (q->k == '(' && q[-1].k != RCC_K_decltype) return 0; else if (q->k == '(') q += q->len;
+    RCC_XSINCE(p->loc, 2026, "more than one type in a friend declaration");
+    S->x->c.noacc = 1;
+    do {
+        p = RCC_POS(S);
+        n = RCC_xexpand(S, &e);
+        for (i = 0; i < (n < 0 ? 1 : n); i++) {
+            if (n >= 0) { RCC_xseek(S, p); S->x->c.pidx = i; }
+            memset(&a, 0, sizeof a);
+            a.isfriend = 1;
+            RCC_xfriendtype(S, c, RCC_xdeclspec(S, &a));
+        }
+        if (n >= 0) { S->x->c.pidx = old; RCC_xseek(S, e); }
+        RCC_accept(S, RCC_T_ELLIPSIS);
+    } while (RCC_accept(S, ','));
+    S->x->c.noacc = 0;
+    RCC_expect(S, ';');
+    return 1;
+}
+
 static void RCC_xmember(RCC_State *S, RCC_Cls *c, int *acc) {
     RCC_Decl a, b;
     RCC_Dcl dc;
@@ -371,6 +401,7 @@ static void RCC_xmember(RCC_State *S, RCC_Cls *c, int *acc) {
         RCC_expect(S, ':');
         return;
     case RCC_K__Static_assert: RCC_xstaticassert(S); return;
+    case RCC_K_consteval: if (RCC_LA(S, 1) == '{') { RCC_xevalblock(S); return; } break;
     case RCC_K_using: RCC_xusing(S); return;
     case RCC_K_template: RCC_xtemplate(S); return;
     case RCC_K___extension__: RCC_next(S); return;
@@ -386,6 +417,9 @@ static void RCC_xmember(RCC_State *S, RCC_Cls *c, int *acc) {
     if (S->tok.k == RCC_K_friend) { /* friend class X; friend X; */
         RCC_Tok *p = RCC_POS(S) + 1;
         a.isfriend = 1;
+        RCC_xseek(S, p);
+        if (RCC_xfriendlist(S, c)) return;
+        RCC_xseek(S, p - 1);
         if (p->k == RCC_K_class || p->k == RCC_K_struct || p->k == RCC_K_union) {
             for (; p->k != ';' && p->k != '(' && p->k != '{'; p++) {}
             if (p->k == ';') { RCC_next(S); S->x->c.noacc = 1; RCC_xfriendtype(S, c, RCC_xclassspec(S, &a)); S->x->c.noacc = 0; RCC_expect(S, ';'); return; }
@@ -412,6 +446,7 @@ static void RCC_xmember(RCC_State *S, RCC_Cls *c, int *acc) {
         else RCC_xdeclarator(S, base, &dc, &b);
         RCC_xattrs(S, &b);
         if (dc.nauto && first) { RCC_xabbrev(S, st); return; }
+        if (dc.id.sp == 200) { RCC_xguide(S, &dc, &b, NULL); return; }
         if (b.kind >= 100) RCC_xtypedefs(S, &dc, &b);
         else if (dc.ty->kind == RCC_FUNC && !dc.ty->dep) {
             if (!dc.isfn) { RCC_Field **pf = &dc.parms, *p, *q; for (p = dc.ty->params; p; p = p->next) { q = RCC_alloc(S, &S->perm, sizeof *q); *q = *p; q->next = NULL; q->d = RCC_newdecl(S, RCC_D_LOCAL, NULL, q->ty); *pf = q; pf = &q->next; } }
@@ -488,8 +523,9 @@ static void RCC_xclassbody(RCC_State *S, RCC_Cls *c) {
     uint8_t local = S->x->c.local;
     RCC_Node *th = S->x->c.thisn;
     RCC_Type *tt = S->x->c.thisty;
-    int un = S->x->c.uneval;
+    int un = S->x->c.uneval, expl = S->x->expl;
     c->d->building = 1;
+    S->x->expl = 0; /* "template <>" does not extend to the members */
     if (S->tok.k == RCC_T_ID) { RCC_XSINCE(S->tok.loc, 2011, "'final'"); c->final = 1; RCC_next(S); }
     c->sc->up = c->sc->up ? c->sc->up : old;
     if (RCC_accept(S, ':')) {
@@ -541,6 +577,7 @@ static void RCC_xclassbody(RCC_State *S, RCC_Cls *c) {
     S->x->c.thisn = th;
     S->x->c.thisty = tt;
     S->x->c.uneval = (uint8_t)un;
+    S->x->expl = expl;
     S->x->serial++;
     { RCC_Decl a; memset(&a, 0, sizeof a); if (RCC_xattrs(S, &a) & RCC_A_PACKED) c->packed = 1; if (a.align > c->d->align) c->d->align = a.align; }
     RCC_xfinish(S, c);
@@ -555,16 +592,13 @@ static int RCC_xcomplete(RCC_State *S, RCC_Type *t) {
         if (c->lazy) {
             RCC_Cx k;
             RCC_Soft *soft = S->x->soft;
-            int expl = S->x->expl;
             S->x->soft = NULL;
-            S->x->expl = 0;
             RCC_xenter(S, &k, c->d->sc, c->lazy);
             c->lazy = NULL;
             RCC_xclassbody(S, c);
             RCC_xrestorecx(S, &k);
-            S->x->expl = expl;
             S->x->soft = soft;
-        } else if (c->d->from) RCC_xinstcls(S, c);
+        } else if (c->d->from && !c->expl) RCC_xinstcls(S, c);
         else if (c->intmpl && c->d->name && c->d->sc && c->d->sc->kind == RCC_S_CLASS) { /* template<class T> struct A<T>::B { ... }; */
             RCC_Scp *s;
             RCC_Tok *ot;
@@ -674,7 +708,7 @@ static void RCC_xvborder(RCC_Cls *c, RCC_Cls *in, int *v, int *n) {
     }
 }
 
-static int64_t RCC_xvbof(RCC_Cls *c, const RCC_Cls *vb) { /* where a virtual base is in a complete c */
+static int64_t RCC_xvbof(const RCC_Cls *c, const RCC_Cls *vb) { /* where a virtual base is in a complete c */
     int i;
     for (i = 0; i < c->nvb; i++) if (c->vb[i].ty == vb->ty) return c->vb[i].off;
     return 0;
@@ -1636,7 +1670,8 @@ static int RCC_xdeldefault(RCC_State *S, RCC_Cls *c) {
         for (i = 0; f->isbase && c->abstract && i < c->nvb && c->vb[i].ty != f->ty; i++) {} /* the class derived from this one makes them */
         if (f->isbase && c->abstract && i < c->nvb) continue;
         if (!f->name && !f->isbase && !RCC_xisclass(f->ty)) continue;
-        if (c->isunion) { RCC_Cls *m = RCC_xclsof(f->ty); if (!m || !(m->ntdef || m->uctor)) continue; if (c->hasnsdmi) continue; return 1; }
+        if (c->isunion && !f->name && !f->isbase) { if (RCC_xdeldefault(S, RCC_xclsof(f->ty))) return 1; continue; }
+        if (c->isunion) { RCC_Cls *m = RCC_xclsof(f->ty); if (S->std >= 2026 || !m || !(m->ntdef || m->uctor)) continue; if (c->hasnsdmi) continue; return 1; }
         if (f->ty->quals & RCC_CONST && RCC_xisclass(f->ty) && RCC_xclsof(f->ty)->uctor) continue;
         if (!RCC_xdefaultable(S, c, f->ty, f->isbase)) return 1;
     }
@@ -1698,7 +1733,7 @@ static void RCC_xfinish(RCC_State *S, RCC_Cls *c) {
         if (t->quals & RCC_CONST) { if (!m) delca = delma = 1; else if (!f->isbase) { delca |= !m->ucasg; delma = delca; } }
         if (!m) continue;
         sc |= m->ntcopy; sm |= m->ntmove; sca |= m->ntcasg; sma |= m->ntmasg;
-        c->ntdef |= m->ntdef;
+        if (S->std < 2026 || !c->isunion) c->ntdef |= m->ntdef;
         c->ntdtor |= m->ntdtor;
         if (m->dtor && RCC_xhidden1(c, m, m->dtor, f->isbase)) c->deldtor = delcc = delmc = 1;
         if (m->ucopy && RCC_xhidden1(c, m, RCC_xfindck(S, m, 0, 10), f->isbase)) delcc = 1;
@@ -1707,9 +1742,14 @@ static void RCC_xfinish(RCC_State *S, RCC_Cls *c) {
         if (m->umasg ? RCC_xhidden1(c, m, RCC_xfindck(S, m, 1, 11), f->isbase) : m->ucasg && RCC_xhidden1(c, m, RCC_xfindck(S, m, 1, 10), f->isbase)) delma = 1;
         delcc |= m->delcopy | m->deldtor; delmc |= m->delmove | m->deldtor; delca |= m->delcasg; delma |= m->delmasg;
         c->deldtor |= m->deldtor;
-        if (c->isunion) { delcc |= m->ntcopy; delmc |= m->ntmove; delca |= m->ntcasg; delma |= m->ntmasg; c->deldtor |= m->ntdtor; }
+        if (c->isunion) { delcc |= m->ntcopy; delmc |= m->ntmove; delca |= m->ntcasg; delma |= m->ntmasg; if (S->std < 2026 || f->def) c->deldtor |= m->ntdtor; }
     }
-    if (c->isunion) { c->ntdtor = 0; sc = sm = sca = sma = 0; }
+    if (c->isunion) {
+        const RCC_Decl *d = RCC_xfindck(S, c, 0, 9);
+        if (S->std >= 2026 && c->ntdtor && (c->ctors ? !d || d->del || RCC_xuserprov(d) : c->hasnsdmi)) c->deldtor = 1; /* who knows which member it makes? */
+        c->ntdtor = 0;
+        sc = sm = sca = sma = 0;
+    }
     if (c->hasnsdmi) c->ntdef = 1;
     if (c->dyn) { sc = sm = sca = sma = 1; c->ntdef = 1; }
     cc = RCC_xfindck(S, c, 0, 10); mc = RCC_xfindck(S, c, 0, 11); ca = RCC_xfindck(S, c, 1, 10); ma = RCC_xfindck(S, c, 1, 11);

@@ -607,7 +607,7 @@ static int RCC_genbin(RCC_State *S, RCC_Node *n) {
         a = RCC_libcall(S, cm[op - RCC_FEQ], RCC_I32, a, b);
         return RCC_bin(S, ic[op - RCC_FEQ], RCC_I32, a, RCC_iconst(S, RCC_I32, 0));
     }
-    return RCC_bin(S, op, ty, a, b);
+    return RCC_EXT_BIN(S, n, op, ty, a, b);
 }
 
 /* Generates the two arms of ?: or a logical operator into a temporary. */
@@ -728,7 +728,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
     case RCC_N_LABEL: return RCC_op(S, RCC_LABELADDR, RCC_I64, 0, 0, n->u.i);
     case RCC_N_BUILTIN: return RCC_genbuiltin(S, n);
     case RCC_N_ATOMIC: return RCC_genatomic(S, n);
-    case RCC_NEG: case RCC_NOT: return RCC_un(S, n->op, RCC_irty(S, n->ty), RCC_gen(S, n->a));
+    case RCC_NEG: case RCC_NOT: { int v = RCC_gen(S, n->a); return RCC_EXT_BIN(S, n, n->op, RCC_irty(S, n->ty), v, 0); }
     case RCC_FNEG:
         v = RCC_gen(S, n->a);
         if (RCC_I(v)->ty == RCC_LD && S->arch == RCC_ARM64) { /* flip the sign bit in memory */

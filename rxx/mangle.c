@@ -273,7 +273,7 @@ static void RCC_mgfntype(RCC_State *S, RCC_Mg *m, const RCC_Type *t, int ret) {
 
 static void RCC_mgtype(RCC_State *S, RCC_Mg *m, const RCC_Type *t) {
     static const char codes[] = "vbcahstijlmxyfde";
-    static const char *const xcodes[] = {"", "w", "Ds", "Di", "Du", "g", "Dn"};
+    static const char *const xcodes[] = {"", "w", "Ds", "Di", "Du", "g", "Dm", "Dn"};
     char b[2] = {0, 0};
     if (t->ref == 0 && t->quals & (RCC_CONST | RCC_VOLATILE)) {
         if (RCC_mgsub(S, m, t)) return;
@@ -418,6 +418,7 @@ static void RCC_mgvalue(RCC_State *S, RCC_Mg *m, RCC_Type *t, const RCC_Decl *d,
     RCC_mgs(S, m, "L");
     RCC_mgtype(S, m, t->uq);
     if (RCC_isflo(t)) for (i = (size == 16 && S->arch == RCC_X64 ? 10 : size) - 1; i >= 0; i--) RCC_mgs(S, m, RCC_fmt(S, "%02x", (unsigned)(uint8_t)d->cbuf[off + i]));
+    else if (t->xk == RCC_XK_INFO) RCC_mginfo(S, m, v);
     else RCC_mgint(S, m, t, RCC_xisint(t) || t->isenum ? RCC_wrap(S, t, v) : v);
     RCC_mgs(S, m, "E");
 }
@@ -431,7 +432,8 @@ static void RCC_mgargs(RCC_State *S, RCC_Mg *m, const RCC_Targ *a, int n) {
         case RCC_A_VAL:
             RCC_mgs(S, m, "L");
             RCC_mgtype(S, m, a->ty);
-            if (RCC_isflo(a->ty)) RCC_mgs(S, m, RCC_fmt(S, a->ty->kind == RCC_FLOAT ? "%08llx" : "%016llx", (unsigned long long)(a->ty->kind == RCC_FLOAT ? (uint32_t)a->v : (uint64_t)a->v)));
+            if (a->ty->xk == RCC_XK_INFO) RCC_mginfo(S, m, a->v);
+            else if (RCC_isflo(a->ty)) RCC_mgs(S, m, RCC_fmt(S, a->ty->kind == RCC_FLOAT ? "%08llx" : "%016llx", (unsigned long long)(a->ty->kind == RCC_FLOAT ? (uint32_t)a->v : (uint64_t)a->v)));
             else if (a->ty->xk != RCC_XK_NULLPTR) RCC_mgint(S, m, a->ty, a->v);
             else RCC_mgs(S, m, "0");
             RCC_mgs(S, m, "E");

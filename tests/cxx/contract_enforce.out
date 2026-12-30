@@ -1,0 +1,2 @@
+3
+constexpr int half(int): n % 2 == 0, ends

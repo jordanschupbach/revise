@@ -68,6 +68,8 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
     int vidx; \
     uint8_t cmpst;          /* see RCC_xcheckcmp */ \
     uint8_t stay;           /* all temporaries in its initializer live as long as it does */ \
+    RCC_Tok *contok; struct RCC_Field *conparms; /* pre(...) and post(...), and the parameters where they were written */ \
+    uint8_t twice;          /* another '_' in the same scope */ \
     uint8_t imm;            /* functions: consteval; variables: constinit */ \
     RCC_Tok *reqtok; uint8_t reqst; struct RCC_Norm *norm; /* functions: the requires-clause; 1 satisfied, 2 not */ \
     struct RCC_Co *co;      /* f.destroy: the coroutine */ \
@@ -75,8 +77,11 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
     RCC_Type *autoty;       /* the return type as written, if it was worked out from the body */ \
     RCC_Type *under;        /* thunks: the promised result; type information: the type */ \
     uint8_t intl;           /* 1: visible to other files, 2: not */
-#define RCC_EXT_STATE struct RCC_XState *x; int cxxstd, cxxstrict, cxxinc[2]; /* -std for C++; 0: the default */
+#define RCC_EXT_STATE struct RCC_XState *x; int cxxstd, cxxstrict, cxxinc[2], consem; /* -std for C++; consem: 1 ignore, 2 observe, 3 enforce, 4 quick_enforce; 0: the default */
 #define RCC_EXT_GEN(S, n) RCC_xgen(S, n)
+#define RCC_EXT_BIN(S, n, op, ty, a, b) ((S)->x && (S)->x->fn.ev ? RCC_xcheckedbin(S, n, op, ty, a, b) : RCC_bin(S, op, ty, a, b))
+#define RCC_EXT_HEADER(S, dir, name, len) ((dir) >= (S)->cxxinc[0] ? RCC_xheader(S, name, len) : NULL)
+#define RCC_EXT_NOFOLD(S, op, t, x, y) ((S)->x && RCC_xoverflows(S, op, t, x, y))
 #define RCC_EXT_ADDR(S, n, a) RCC_xgenaddr(S, n, a)
 #define RCC_EXT_LOCAL(S, d) if ((d)->cbuf && (S)->x->fn.inceval) return RCC_adr(RCC_xconstlocal(S, d), 0);
 #define RCC_EXT_TLS(S, d) { int w_ = RCC_xtlsinit(S, d); if (w_) return RCC_adr(w_, 0); }
@@ -109,6 +114,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 #define RCC_EXT_SKIPDIR(S, i) (!(S)->x && (i) >= (S)->cxxinc[0] && (i) < (S)->cxxinc[1]) /* C files have no use for C++ headers */
 #define RCC_EXT_DEFS(S, b) if ((S)->x) RCC_xdefs(S, b);
 #define RCC_EXT_BUILTIN(S, y) ((S)->x && RCC_xhasbuiltin(y))
+#define RCC_EXT_HASATTR(S, y, v) ((S)->x && ((v) = RCC_xhasattr(y), 1))
 #define RCC_EXT_CLEANUP(S, a) do { if (!(S)->x) RCC_error(S, (S)->tok.loc, "the cleanup attribute is not supported"); if ((S)->tok.k == RCC_T_ID) (a)->cleanup = (S)->tok.u.id; RCC_next(S); } while (0)
 #define RCC_EXT_ATTR(S, y, a) if (RCC_attrname(y, "abi_tag")) RCC_xtags(S, a);
 #define RCC_EXT_COMPACT(S, d, h, sy, seg, sym, ssym) if (!strncmp(h, "__compact_unwind", 16)) RCC_xcompact(S, d, h, sy, seg, sym, ssym);
@@ -119,7 +125,9 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 #define RCC_EXT_REGISTER(S, on) RCC_xregister(S, on);
 #define RCC_EXT_STD(S, v, gnu) RCC_xsetstd(S, v, gnu)
 #define RCC_EXT_PRAGMA(S, name) else if ((S)->x && !strcmp(name, "__rxx_begin")) RCC_xstdkeywords(S);
-#define RCC_EXT_USAGE "  -std=c++98 c++11 c++14 c++17 c++20 c++23, or gnu++98 ... gnu++23    version of C++ (gnu++17)\n"
+#define RCC_EXT_USAGE "  -std=c++98 c++11 c++14 c++17 c++20 c++23 c++26, or gnu++98 ... gnu++26   version of C++ (gnu++17)\n" \
+    "  -fcontract-evaluation-semantic=ignore, observe, enforce or quick_enforce   what a violated contract does (enforce)\n"
+#define RCC_EXT_OPTION(S, o) RCC_xoption(S, o)
 #define RCC_XSINCE(loc, year, what) RCC_since(S, loc, 9999, year, 0, what)
 #define RCC_PROG "r++"
 #define RCC_PARMS(d) ((d)->parms ? (d)->parms : (d)->ty->params)
@@ -128,7 +136,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 
 /* ---- types ---- */
 
-enum { RCC_XK_NONE, RCC_XK_WCHAR, RCC_XK_CHAR16, RCC_XK_CHAR32, RCC_XK_CHAR8, RCC_XK_F128, RCC_XK_NULLPTR,
+enum { RCC_XK_NONE, RCC_XK_WCHAR, RCC_XK_CHAR16, RCC_XK_CHAR32, RCC_XK_CHAR8, RCC_XK_F128, RCC_XK_INFO /* std::meta::info, see reflect.c */, RCC_XK_NULLPTR,
        RCC_XK_MEMPTR,   /* base: the member's type; functions are a struct of two words */
        RCC_XK_AUTO, RCC_XK_DECLAUTO,
        RCC_XK_OVL,      /* an overload set that is not resolved yet */
@@ -142,7 +150,7 @@ enum { RCC_XK_NONE, RCC_XK_WCHAR, RCC_XK_CHAR16, RCC_XK_CHAR32, RCC_XK_CHAR8, RC
 enum { RCC_DEPENDENT = RCC_UNION + 1 }; /* the kind of dependent types */
 
 /* what a type is for the language; see RCC_xcat */
-enum { RCC_C_VOID, RCC_C_NULL, RCC_C_INT, RCC_C_FLOAT, RCC_C_ENUM, RCC_C_PTR, RCC_C_MEMPTR, RCC_C_REF, RCC_C_ARRAY,
+enum { RCC_C_VOID, RCC_C_NULL, RCC_C_INFO, RCC_C_INT, RCC_C_FLOAT, RCC_C_ENUM, RCC_C_PTR, RCC_C_MEMPTR, RCC_C_REF, RCC_C_ARRAY,
        RCC_C_FUNC, RCC_C_CLASS, RCC_C_OTHER };
 
 enum { RCC_A_NONE, RCC_A_TYPE, RCC_A_VAL, RCC_A_ADDR, RCC_A_TMPL, RCC_A_PACK, RCC_A_EXPR };
@@ -220,12 +228,14 @@ typedef struct { /* a possibly qualified name, as parsed */
     RCC_Targ *args; int nargs;
     uint8_t hasargs, qual, global, sp, dep, tmplt;
     uint32_t loc;
+    int64_t splice;          /* the reflection in [: :] */
 } RCC_Id;
 
 /* ---- templates ---- */
 
 typedef struct RCC_Tparm {
     uint8_t k, pack;         /* RCC_A_TYPE, RCC_A_VAL or RCC_A_TMPL */
+    int fix;                 /* a pack that stands for a known number of parameters: that number + 1 */
     RCC_Sym *name;
     RCC_Type *ty;            /* values: the type, which may be dependent */
     RCC_Tok *tytok, *def;
@@ -240,15 +250,20 @@ enum { RCC_MAXATOMS = 512 };
 typedef struct RCC_Norm RCC_Norm;
 typedef struct RCC_Oml { struct RCC_Oml *next; RCC_Sym *y, *in; struct RCC_Tmpl *tm; RCC_Tok *tok; uint8_t kind, used; } RCC_Oml; /* in: the class inside the template that it is a member of */
 typedef struct RCC_Tmpl {
-    uint8_t kind, isunion, builtin, lambda, cexpr, guess;
+    uint8_t kind, isunion, builtin, lambda, cexpr, guess, isplain;
+    uint8_t form;            /* a parameter: RCC_TM_CONCEPT or RCC_TM_VAR if it stands for one of those */
     RCC_Decl *d;
     RCC_Scp *sc;             /* scope of the declaration */
     RCC_Tparm *p; int np;
     RCC_Tok *tok;            /* first token after template<...> */
     struct RCC_Tmpl *parts, *nextpart, *prim; /* partial specializations */
     RCC_Targ *pargs; int npargs; RCC_Tok *pargtok;
+    RCC_Oml *seen;           /* the last one that was tried for this member template */
     RCC_Oml *oml;            /* members defined outside the class */
     RCC_Fl *guides, *ctorg;  /* deduction guides: written, and from the constructors */
+    int hasfix;              /* has a pack with a known number of parameters */
+    RCC_Decl *plain;         /* a copy without specializations, for the guides */
+    RCC_Decl *copyg;         /* the one that takes an object of the class */
     RCC_Field *inh;          /* bases whose constructors are inherited, in terms of the parameters */
     RCC_Decl *orig; RCC_Type *pat; /* guide from such a base (guess 3): the base's guide, and the base */
     RCC_Decl *def;           /* class template: explicit specializations keep theirs in the table */
@@ -288,7 +303,10 @@ typedef struct RCC_Cls {
     uint8_t haseq;               /* declares an operator== */
     RCC_Decl *cmp3;              /* the defaulted operator<=> */
     uint8_t intmpl;              /* a specialization, or inside one */
-    uint8_t dyn, abstract, empty, final, isagg, lambda, laid, vtdone, usedvt, bad, packed, polydone, inhdef;
+    uint8_t conly;          /* holds a std::meta::info: 1 no, 2 yes */
+    uint8_t expl;           /* template<> declares it: not made from the template */
+    uint8_t dyn, abstract, empty, final, isagg, lambda, evalblk /* the lambda of consteval { } */, laid, vtdone, usedvt, bad, packed, polydone, inhdef;
+    int picking;             /* its specialization is being chosen, at this S->x->instdepth */
     uint8_t uctor, ucopy, umove, udtor, ucasg, umasg, ntdtor, ntcopy, ntmove, ntcasg, ntmasg, ntdef, vdtor, hasnsdmi, constexprctor;
     uint8_t ctors, implicit, isunion, incomplete, hasref, stdlay;
     int64_t *vbo;
@@ -355,12 +373,15 @@ typedef struct {             /* a declarator */
     RCC_Decl **packs; int npacks; /* ... and the parameter packs among them */
     RCC_Tok *nx;             /* operand of noexcept(...), if not evaluated yet */
     RCC_Tok *req;            /* the requires-clause */
+    RCC_Tok *con;            /* pre(...) and post(...) */
     RCC_Tparm *autos; int nauto; /* parameters of type auto */
     uint32_t loc;
     uint8_t pack, ovr, final_, isfn, member, xobj;
 } RCC_Dcl;
 typedef struct { int64_t off; RCC_Cls *virt; int dist, n; } RCC_Path; /* virt: the last virtual base on the way */
-typedef struct { RCC_Decl *d; RCC_Node *obj; struct RCC_Cls *in; int how; } RCC_CandIn; /* in: the class in which the name was found; how: 1 another operator, 2 with the operands exchanged */
+/* in: the class in which the name was found; how: 1 another operator, 2 with the operands exchanged;
+   with RCC_I_GUIDE, pat: what the alias al, with its own parameters, needs a guide to return, ex: what follows from it for the parameters */
+typedef struct { RCC_Decl *d; RCC_Node *obj; struct RCC_Cls *in; int how, nex; RCC_Targ *ex; RCC_Type *pat; const RCC_Tmpl *al; } RCC_CandIn;
 enum { RCC_CK_CMP = 20 }; /* RCC_Decl.ck of defaulted comparisons */
 
 typedef struct RCC_Ovl { /* what an RCC_N_XOVL node stands for */
@@ -420,7 +441,8 @@ typedef struct RCC_Fn {
     int cond;
     int *flags; int nflags, cflags;
     RCC_Clean **lps; int nlps, clps;
-    int inceval;
+    int inceval, ev;        /* ev: only made to be evaluated: overflow counts */
+    const char *immwhy; uint32_t immloc; /* a call of a consteval function that is not constant by itself */
     RCC_Decl *nrvo;
     RCC_Type *autot;
     int leaftab[256];
@@ -448,12 +470,17 @@ typedef struct { struct RCC_VTab *t; RCC_Cls *l, *m; int64_t moff; const RCC_Cls
 typedef union { int64_t i; float f; double d; long double l; } RCC_Val; /* constant evaluation */
 typedef struct { int n; int16_t reg[4]; RCC_Val v[4]; } RCC_CRet;
 
+typedef struct RCC_Refl RCC_Refl;
+struct RCC_MItem { uint64_t pos; int64_t v; }; /* a result of <meta>, and its place in the source */
+
 /* Where the parser is: changes when it goes somewhere else for a while. */
 typedef struct RCC_Cx {
     RCC_Tok tok, *replay;
     RCC_Scp *sc;
     RCC_Lctx *lc, *lstk;
     int nscope, level, pidx;
+    int xp;                  /* the copy of the body of a "template for", or 0 */
+    int predlv; uint8_t pred; /* in the condition of a contract (2: a post), where variables from outside of this level are const */
     uint8_t nogt, uneval, dep, noinst, trait, sizeof_, local, imm, noacc, defer; /* noacc, defer: see access.c;  local: declarations belong to a block; imm: inside "if consteval" */
     RCC_Node *thisn; RCC_Type *thisty; /* "this", and the type of *this */
     RCC_Lam *lam;
@@ -472,11 +499,17 @@ typedef struct RCC_Soft { /* a place that catches errors, for SFINAE */
     RCC_Cx cx;
     RCC_La la;
     RCC_Fn *fnstk;
+    uint8_t useplain;
     int instdepth, linkc, expl, cur;
     jmp_buf *cerr; int cdepth, nobj, nheap; struct RCC_CFrame *cframe; RCC_CMem *cmem; int64_t maxsteps; /* constant evaluation */
     int depth;
 } RCC_Soft;
 
+/* The handlers around a landing pad, inner ones first, as numbers from
+   RCC_xehtype; a 0 at the end stands for clean-ups that run in any case. */
+typedef struct { int blk, n, *act; } RCC_Pad;
+struct RCC_Eh { RCC_Pad *pad; int npad, exc, sel; uint8_t nothrow; };
+typedef struct RCC_Exc { struct RCC_Exc *next, *up, *of; RCC_Type *ty; int64_t p, adj, dtor; int id, caught, refs; } RCC_Exc; /* an exception in constant evaluation: "of" is the one that has the object */
 typedef struct RCC_Obj { char *p; int64_t size; int sym; int64_t off; uint8_t wr, fn, ok; } RCC_Obj; /* constant evaluation */
 
 struct RCC_XState {
@@ -501,6 +534,8 @@ struct RCC_XState {
     RCC_Decl *atexit, *dso, *pers, *terminate;
     RCC_Decl **tls; int ntls, ctls; RCC_Decl *tlsfn, *tlsg; /* thread_local variables with code to run */
     int linkc;                                 /* inside extern "C" */
+    int evalc;                                 /* the next function is compiled to be evaluated */
+    const RCC_Tok *dend;                       /* the end of the decltype(...) around */
     uint32_t dloc; RCC_Decl *dfn;              /* inside a default argument: the call */
     uint8_t anybase;        /* a cast may also lead to a private base */
     uint32_t ploc;          /* the '(' of the call at hand */
@@ -524,7 +559,11 @@ struct RCC_XState {
     RCC_Obj *heap; int nheap, cheap;           /* what "new" has made; p is NULL once it is deleted */
     int64_t steps; int cdepth; jmp_buf *cerr; RCC_CMem *cmem; const char *why;
     struct RCC_CFrame *cframe; int64_t maxsteps;
+    RCC_Exc *excs, *handled, *thrown; int uncaught; /* all exceptions, those in handlers, and the one on its way */
     int ceval;
+    uint8_t condecl;                           /* the file has contracts */
+    uint32_t conloc;
+
     /* exceptions */
     int ehsec, lsdasec, textsym, lsdasym, cie;
     struct { RCC_Type *t; RCC_Decl *ti; int used; } *ety; int nety, cety; /* types in catch clauses */
@@ -534,7 +573,7 @@ struct RCC_XState {
     struct { int blk, from, to, call; } *site; int nsite, csite; /* calls that lead to a landing pad */
     const char **ids; int nids;
     RCC_Fn *fnstk, *fnfree;                    /* functions put aside, and unused places for them */
-    struct { RCC_Tok *at; RCC_Decl *infn, *d; RCC_Scp *sc; int pidx; } *memo; int nmemo, mmemo; /* see RCC_xmemo */
+    struct { RCC_Tok *at; RCC_Decl *infn, *d; RCC_Scp *sc; int pidx, xp; } *memo; int nmemo, mmemo; /* see RCC_xmemo */
     RCC_La la;
     int nconcept;
     int expl;                                  /* inside "template<>" */
@@ -542,13 +581,26 @@ struct RCC_XState {
     RCC_Type *t_ti[4]; RCC_Decl *vtti[8];
     int optpass;
     RCC_Decl **order; int norder, corder;
-    int noeh, nstatic;
+    int noeh, nstatic, nxp;
     RCC_Tmpl *argtm; /* the function template whose arguments come next */
     RCC_Type *argty; /* of the template parameter whose argument comes next */
     RCC_Soft *probing;
+    uint8_t stay;                              /* the temporaries of the next declaration live on */
+    uint8_t useplain;                          /* look at RCC_Tmpl.plain too */
+    RCC_Type *autogot;                         /* what "auto" last stood for */
+    int inblk;                                 /* consteval { } blocks being evaluated */
+    uint8_t evalblk;                           /* the next lambda is that of consteval { } */
     uint8_t lamparm;                           /* parsing the parameters of a lambda */
     RCC_Type *cw;                              /* C's wchar_t */
     RCC_Decl **cfns; int ncfns, ccfns;         /* functions whose IR is kept */
+    /* reflection */
+    RCC_Type *t_info;
+    RCC_Refl *refl; int nrefl, crefl, *rhash;
+    struct RCC_MItem *mlist; int nmlist, cmlist;
+    struct { RCC_Field *f; int spec; } *mdefs; int nmdefs, cmdefs; /* data members made by define_aggregate */
+    struct { RCC_Decl *d; uint32_t loc; const RCC_Field *parms; int64_t in; } *again; int nagain, cagain; /* other declarations of the same thing; for a local variable: where it is */
+    const char *mwhy;
+    const RCC_Scp *dsc;                        /* like dfn: the scope */
 };
 
 /* ---- keywords that C does not have ---- */
@@ -595,7 +647,12 @@ static void RCC_xstdkeywords(RCC_State *S);
 static void RCC_xpaths(RCC_State *S, int native);
 static void RCC_xdefs(RCC_State *S, RCC_Buf *b);
 static int RCC_xhasbuiltin(const RCC_Sym *y);
+static int RCC_xhasattr(const RCC_Sym *y);
+static int RCC_xoption(RCC_State *S, const char *o);
 static int64_t RCC_xconstexpr(RCC_State *S);
+static int RCC_xoverflows(RCC_State *S, int op, const RCC_Type *t, int64_t x, int64_t y);
+static const char *RCC_xheader(RCC_State *S, const char *name, int len);
+static int RCC_xcheckedbin(RCC_State *S, const RCC_Node *n, int op, int ty, int a, int b);
 static void RCC_xlinkname(RCC_State *S, RCC_Decl *d);
 static void RCC_xneed(RCC_State *S, RCC_Decl *d);
 static int64_t RCC_xplacefield(RCC_State *S, RCC_Type *t, RCC_Field *f, int64_t off, int al);

@@ -114,6 +114,7 @@ static void RCC_xtokens(RCC_State *S) {
             if (no == co) open = RCC_grow(S, open, &co, sizeof *open);
             t->len = 0;
             open[no++] = n;
+
         } else if (t->k == ')' || t->k == '}' || t->k == ']') {
             int c = t->k == ')' ? '(' : t->k == '}' ? '{' : '[';
             t->len = 0;
@@ -121,6 +122,7 @@ static void RCC_xtokens(RCC_State *S) {
             v[open[no - 1]].len = n - open[no - 1];
             no--;
         }
+        else if (t->k == RCC_T_SCOPE && n && t[-1].k == '[' && *S->p == ':' && S->p[-1] == ':' && S->std >= 2026) { t->k = ':'; S->p--; } /* "[:::x" is "[: ::x" */
         if (t->k == RCC_T_EOF) break;
         n++;
     }
@@ -136,6 +138,7 @@ static void RCC_xtokens(RCC_State *S) {
 static void RCC_xseek(RCC_State *S, RCC_Tok *p) {
     S->tok = *p;
     S->replay = p + 1;
+    S->replayend = p >= S->x->toks && p <= S->x->toks + S->x->ntoks ? S->x->toks + S->x->ntoks + 1 : (RCC_Tok *)UINTPTR_MAX; /* others were made by RCC_xmaketoks */
 }
 
 /* Skips the group that the current token opens. */
@@ -166,10 +169,49 @@ static RCC_Tok *RCC_xelemend(RCC_State *S, RCC_Tok *p) {
         case ')': case ']': case '}': case ',': case ';': case RCC_T_EOF: return p;
         case '>': return p;
         case '<':
-            if (p > start && (p[-1].k == RCC_T_ID || (p[-1].k >= RCC_K_static_cast && p[-1].k <= RCC_K_reinterpret_cast)) && (q = RCC_xangle(p)) != NULL) p = q - 1;
+            if (p > start && (p[-1].k == RCC_T_ID || p[-1].k == RCC_K_template || (p[-1].k >= RCC_K_static_cast && p[-1].k <= RCC_K_reinterpret_cast)) && (q = RCC_xangle(p)) != NULL) p = q - 1;
             break;
         }
     }
+}
+
+/* Tokens made from text, for what the language defines as short for something
+   else. Blanks separate them, and each '@' stands for the tokens from at[0] up
+   to at[1], at[2] up to at[3] and so on. "$x" is x, never a keyword. An end of
+   file follows. */
+static RCC_Tok *RCC_xmaketoks(RCC_State *S, const char *s, RCC_Tok *const *at, uint32_t loc) {
+    const char *p;
+    RCC_Tok *v, *const *a = at;
+    int n = 0, open[16], no = 0;
+    for (p = s; *p; p++) n += *p == ' ' ? 1 : *p == '@' ? (a += 2, (int)(a[-1] - a[-2])) : 0;
+    v = RCC_alloc(S, &S->perm, (size_t)(n + 4) * sizeof *v);
+    v->k = ';';
+    for (n = 1; *s; s = p + (*p == ' ')) {
+        RCC_Tok *t = &v[n];
+        for (p = s; *p && *p != ' '; p++) {}
+        if (*s == '@') { memcpy(t, at[0], (size_t)(at[1] - at[0]) * sizeof *t); n += (int)(at[1] - at[0]); at += 2; continue; }
+        t->loc = loc;
+        t->fl = RCC_F_SPACE;
+        t->k = (uint8_t)*s;
+        if ((*s >= 'a' && *s <= 'z') || *s == '_') {
+            t->u.id = RCC_intern(S, RCC_strn(S, s, (size_t)(p - s)));
+            t->k = t->u.id->kw ? t->u.id->kw : RCC_T_ID;
+        } else if (*s >= '0' && *s <= '9') { t->k = RCC_T_NUM; t->u.s = RCC_strn(S, s, (size_t)(p - s)); t->len = (int)(p - s); }
+        else if (*s == '"') { t->k = RCC_T_STR; t->u.s = RCC_strn(S, s, (size_t)(p - s)); t->len = (int)(p - s); }
+        else if (*s == '$') { t->k = RCC_T_ID; t->u.id = RCC_intern(S, RCC_strn(S, s + 1, (size_t)(p - s - 1))); }
+        else if (*s == '=' && p > s + 1) t->k = RCC_T_EQ;
+        else if (*s == ':' && p > s + 1) t->k = RCC_T_SCOPE;
+        else if (*s == '.' && p > s + 1) t->k = RCC_T_ELLIPSIS;
+        else if (*s == '!' && p > s + 1) t->k = RCC_T_NE;
+        else if (*s == '&' && p > s + 1) t->k = RCC_T_LAND;
+        else if (*s == '-' && p > s + 1) t->k = RCC_T_ARROW;
+        else if (*s == '(' || *s == '[' || *s == '{') open[no++] = n;
+        else if (*s == ')' || *s == ']' || *s == '}') { no--; v[open[no]].len = n - open[no]; }
+        n++;
+    }
+    v[n].k = RCC_T_EOF;
+    v[n].loc = loc;
+    return v + 1;
 }
 
 /* ---- contexts ---- */
@@ -194,8 +236,8 @@ static void RCC_xrestorecx(RCC_State *S, const RCC_Cx *c) {
     RCC_xpoplctx(S, c->lstk);
     RCC_unbind(S, c->nscope);
     S->x->c = *c;
+    RCC_xseek(S, c->replay - 1);
     S->tok = c->tok;
-    S->replay = c->replay;
     S->level = c->level;
     S->x->serial++;
 }
@@ -242,6 +284,7 @@ static void RCC_xenter(RCC_State *S, RCC_Cx *save, RCC_Scp *sc, RCC_Tok *p) {
     c->sc = sc;
     c->lc = NULL;
     c->pidx = -1;
+    c->xp = 0;
     c->nogt = c->uneval = c->imm = c->dep = c->noinst = c->sizeof_ = c->local = c->noacc = c->defer = c->trait = 0;
     c->thisn = NULL;
     c->npack = c->tpbase = 0;
@@ -270,6 +313,7 @@ static void RCC_xsoftin(RCC_State *S, RCC_Soft *s) {
     s->instdepth = S->x->instdepth;
     s->linkc = S->x->linkc;
     s->expl = S->x->expl;
+    s->useplain = S->x->useplain;
     s->cur = S->cur;
     s->depth = S->x->depth;
     s->cerr = S->x->cerr;
@@ -299,6 +343,7 @@ static void RCC_xsoftout(RCC_State *S, RCC_Soft *s, int failed) {
     S->x->maxsteps = s->maxsteps;
     S->x->linkc = s->linkc;
     S->x->expl = s->expl;
+    S->x->useplain = s->useplain;
     S->cur = s->cur;
     S->x->la = s->la;
     RCC_xrestorecx(S, &s->cx);

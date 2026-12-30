@@ -1,10 +1,6 @@
 /* Exceptions: what the unwinder needs to know about each function. The code
    itself (landing pads, handlers) is made in gen.c and stmt.c. */
 
-/* The handlers around a landing pad, inner ones first, as numbers from
-   RCC_xehtype; a 0 at the end stands for clean-ups that run in any case. */
-typedef struct { int blk, n, *act; } RCC_Pad;
-struct RCC_Eh { RCC_Pad *pad; int npad, exc, sel; uint8_t nothrow; };
 
 /* Notes what the tables of d will need, while its front end data still exists. */
 static void RCC_xsaveeh(RCC_State *S, RCC_Decl *d) {

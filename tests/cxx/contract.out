@@ -1,0 +1,21 @@
+pre(v > 0) line 15
+assert(v < 0) line 16
+pre(a >= 0) line 13
+pre(v != 9) line 14
+pre(a < b) line 21
+post(b != 3) line 21
+pre(x < 10) line 28
+post(r > x && "a b") line 28
+pre(x != 'c') line 29
+pre(i == 0) line 30
+post(n == 0) line 33
+post(n == 0) line 33
+post(r.size() > a.size()) line 34
+post(&r != &x) line 35
+before
+~D
+after
+1
+pre(q) line 59
+post(r == 0) line 61
+assert(j != 1) line 64

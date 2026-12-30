@@ -1,7 +1,7 @@
 /* One C++ source file from beginning to end, and the options of r++. */
 
 static const char RCC_cxxdefs[] =
-    "#undef __STDC_VERSION__\n#undef __GNUC_STDC_INLINE__\n#define __has_cpp_attribute(x) __has_attribute(x)\n#define __has_feature(x) 0\n#define __has_extension(x) 0\n#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#define __GNUC__ 9\n#define __GNUC_MINOR__ 4\n#define __GNUC_PATCHLEVEL__ 0\n#define __GNUG__ 9\n#define __null 0L\n#define __BIGGEST_ALIGNMENT__ 16\n#define __GXX_EXPERIMENTAL_CXX0X__ 1\n#define __GXX_RTTI 1\n#define __GXX_WEAK__ 1\n"
+    "#undef __STDC_VERSION__\n#undef __GNUC_STDC_INLINE__\n#define __has_feature(x) 0\n#define __has_extension(x) 0\n#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#define __GNUC__ 9\n#define __GNUC_MINOR__ 4\n#define __GNUC_PATCHLEVEL__ 0\n#define __GNUG__ 9\n#define __null 0L\n#define __BIGGEST_ALIGNMENT__ 16\n#define __GXX_EXPERIMENTAL_CXX0X__ 1\n#define __GXX_RTTI 1\n#define __GXX_WEAK__ 1\n"
     "#define __GXX_ABI_VERSION 1002\n#define __EXCEPTIONS 1\n#define __DEPRECATED 1\n#define __VERSION__ \"9.4.0 compatible r++\"\n"
     "#define __FLT_HAS_INFINITY__ 1\n#define __FLT_HAS_QUIET_NAN__ 1\n#define __FLT_HAS_DENORM__ 1\n#define __FLT_DENORM_MIN__ (__FLT_MIN__ * __FLT_EPSILON__)\n#define __DBL_DENORM_MIN__ (__DBL_MIN__ * __DBL_EPSILON__)\n#define __LDBL_DENORM_MIN__ (__LDBL_MIN__ * __LDBL_EPSILON__)\n#define __DBL_HAS_INFINITY__ 1\n#define __DBL_HAS_QUIET_NAN__ 1\n#define __DBL_HAS_DENORM__ 1\n"
     "#define __LDBL_HAS_INFINITY__ 1\n#define __LDBL_HAS_QUIET_NAN__ 1\n#define __LDBL_HAS_DENORM__ 1\n"
@@ -44,7 +44,7 @@ static const char RCC_cxxdefs[] =
 /* The feature macros, without __cpp_: first version, name, value. Later
    lines replace earlier ones. */
 static const struct { short year; const char *def; } RCC_cxxfeat[] = {
-    {1998, "binary_literals 201304L"}, {1998, "exceptions 199711L"}, {1998, "hex_float 201603L"}, {1998, "rtti 199711L"}, {1998, "threadsafe_static_init 200806L"},
+    {1998, "binary_literals 201304L"}, {1998, "runtime_arrays 198712L"}, {1998, "exceptions 199711L"}, {1998, "hex_float 201603L"}, {1998, "rtti 199711L"}, {1998, "threadsafe_static_init 200806L"},
     {2011, "alias_templates 200704L"}, {2011, "attributes 200809L"}, {2011, "constexpr 200704L"}, {2011, "decltype 200707L"}, {2011, "delegating_constructors 200604L"},
     {2011, "inheriting_constructors 201511L"}, {2011, "initializer_lists 200806L"}, {2011, "lambdas 200907L"}, {2011, "nsdmi 200809L"}, {2011, "range_based_for 200907L"},
     {2011, "raw_strings 200710L"}, {2011, "ref_qualifiers 200710L"}, {2011, "rvalue_reference 200610L"}, {2011, "rvalue_references 200610L"}, {2011, "static_assert 200410L"},
@@ -61,11 +61,23 @@ static const struct { short year; const char *def; } RCC_cxxfeat[] = {
     {2020, "generic_lambdas 201707L"}, {2020, "aggregate_paren_init 201902L"}, {2020, "deduction_guides 201907L"}, {2020, "init_captures 201803L"},
     {2020, "nontype_template_args 201911L"}, {2020, "nontype_template_parameter_class 201806L"}, {2020, "impl_coroutine 201902L"}, {2020, "impl_destroying_delete 201806L"}, {2020, "modules 201907L"}, {2023, "implicit_move 202207L"}, {2023, "deduction_guides 202207L"}, {2020, "impl_three_way_comparison 201907L"}, {2020, "using_enum 201907L"},
     {2023, "auto_cast 202110L"}, {2023, "constexpr 202211L"}, {2023, "explicit_this_parameter 202110L"}, {2023, "if_consteval 202106L"}, {2023, "multidimensional_subscript 202211L"},
-    {2023, "range_based_for 202211L"}, {2023, "size_t_suffix 202011L"}, {2023, "static_call_operator 202207L"}};
+    {2023, "range_based_for 202211L"}, {2023, "size_t_suffix 202011L"}, {2023, "static_call_operator 202207L"},
+    {2026, "constexpr 202406L"}, {2026, "contracts 202502L"}, {2026, "constexpr_exceptions 202411L"}, {2026, "constexpr_virtual_inheritance 202506L"}, {2026, "deleted_function 202403L"},
+    {2026, "expansion_statements 202506L"}, {2026, "impl_reflection 202603L"}, {2026, "pack_indexing 202311L"}, {2026, "placeholder_variables 202306L"}, {2026, "pp_embed 202502L"},
+    {2026, "static_assert 202306L"}, {2026, "structured_bindings 202411L"}, {2026, "variadic_friend 202403L"}};
+
+/* __has_cpp_attribute */
+static int RCC_xhasattr(const RCC_Sym *y) {
+    static const struct { const char *name; int v; } at[] = {{"noreturn", 200809}, {"deprecated", 201309}, {"fallthrough", 201603}, {"nodiscard", 201907}, {"maybe_unused", 201603},
+        {"likely", 201803}, {"unlikely", 201803}, {"no_unique_address", 201803}, {"assume", 202207}, {"indeterminate", 202403}};
+    size_t i;
+    for (i = 0; i < sizeof at / sizeof *at; i++) if (RCC_attrname(y, at[i].name)) return at[i].v;
+    return 0;
+}
 
 /* Predefined macros, added to those of C. */
 static void RCC_xdefs(RCC_State *S, RCC_Buf *b) {
-    static const struct { short year; const char *def; } vs[] = {{1998, "199711L"}, {2003, "199711L"}, {2011, "201103L"}, {2014, "201402L"}, {2017, "201703L"}, {2020, "202002L"}, {2023, "202302L"}};
+    static const struct { short year; const char *def; } vs[] = {{1998, "199711L"}, {2003, "199711L"}, {2011, "201103L"}, {2014, "201402L"}, {2017, "201703L"}, {2020, "202002L"}, {2023, "202302L"}, {2026, "202400L"}};
     size_t i;
     for (i = 0; i < sizeof vs / sizeof *vs; i++) if (S->std == vs[i].year) { RCC_puts(S, b, "#define __cplusplus "); RCC_puts(S, b, vs[i].def); RCC_puts(S, b, "\n"); }
     for (i = 0; i < sizeof RCC_cxxfeat / sizeof *RCC_cxxfeat; i++) {
@@ -77,6 +89,7 @@ static void RCC_xdefs(RCC_State *S, RCC_Buf *b) {
         RCC_puts(S, b, d);
         RCC_puts(S, b, "\n");
     }
+    S->id_has_cattr = RCC_intern(S, "__has_cpp_attribute");
     if (S->std >= 2017) RCC_puts(S, b, "#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16\n");
     RCC_puts(S, b, RCC_cxxdefs);
     if (S->os == RCC_LINUX) RCC_puts(S, b, "#define _GNU_SOURCE 1\n");
@@ -121,6 +134,8 @@ static void RCC_xsetup1(RCC_State *S) {
     k.base = RCC_VOID_T(S);
     k.xk = RCC_XK_NULLPTR;
     x->t_null = RCC_xintern(S, &k);
+    k.xk = RCC_XK_INFO;
+    x->t_info = RCC_xintern(S, &k);
     x->t_dep = RCC_xdeptype(S, RCC_XK_DEP);
     x->t_auto = RCC_xdeptype(S, RCC_XK_AUTO);
     x->t_auto->dep = 0;
@@ -171,6 +186,7 @@ static void RCC_xunit(RCC_State *S) {
         S->x->serial++;
     }
     RCC_xdrain(S);
+    RCC_xconhandler(S);
     RCC_xmodstart(S, 1);
     RCC_xdrain(S);
     RCC_xtypetable(S);
@@ -189,6 +205,7 @@ static void RCC_xfree(RCC_State *S) {
     free(x->cfns);
     free(x->fn.flags); free(x->fn.lps); free(x->fn.lcl); free(x->fn.temps);
     RCC_xdropfns(S, 1); free(x->irs); free(x->ety); free(x->ttfix);
+    free(x->refl); free(x->mlist); free(x->mdefs); free(x->again);
     free(x->toks); free(x->tls); free(x->names); free(x->types); free(x->specs); free(x->pend); free(x->vts); free(x->obj); free(x->heap); free(x->memo); free(x->site); free(x->gvars); free(x->order); free((void *)x->ids);
     S->replay = S->replayend = NULL;
     if (x->cw) S->t_wchar = x->cw;
@@ -225,11 +242,21 @@ static void RCC_xsourcefile(RCC_State *S, const char *path) {
 /* What follows -std=c or -std=gnu. */
 static int RCC_xsetstd(RCC_State *S, const char *v, int gnu) {
     static const struct { char name[5]; short year; } vs[] = {{"++98", 1998}, {"++03", 2003}, {"++11", 2011}, {"++0x", 2011}, {"++14", 2014}, {"++1y", 2014},
-        {"++17", 2017}, {"++1z", 2017}, {"++20", 2020}, {"++2a", 2020}, {"++23", 2023}, {"++2b", 2023}};
+        {"++17", 2017}, {"++1z", 2017}, {"++20", 2020}, {"++2a", 2020}, {"++23", 2023}, {"++2b", 2023}, {"++26", 2026}, {"++2c", 2026}};
     size_t i;
     for (i = 0; i < sizeof vs / sizeof *vs; i++)
         if (!strncmp(v, vs[i].name, 4) && !v[4]) { S->cxxstd = vs[i].year; S->cxxstrict = !gnu; return 0; }
     return -1;
+}
+
+static int RCC_xoption(RCC_State *S, const char *o) {
+    static const char *const sems[] = {"ignore", "observe", "enforce", "quick_enforce"};
+    int i;
+    if (strncmp(o, "-fcontract-evaluation-semantic=", 31)) return 0;
+    for (i = 0; i < 4 && strcmp(o + 31, sems[i]); i++) {}
+    if (i == 4) RCC_error(S, 0, "unknown option '%s'", o);
+    S->consem = i + 1;
+    return 1;
 }
 
 /* Where the headers of the C++ library are. */

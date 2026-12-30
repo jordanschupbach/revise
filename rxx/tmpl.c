@@ -154,30 +154,58 @@ static RCC_Scp *RCC_xtscope(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *v, RCC_S
     return s;
 }
 
+/* The type of the value parameter i, given the arguments v before it; for element k of a pack. */
+static RCC_Type *RCC_xparmty(RCC_State *S, RCC_Tmpl *tm, int i, const RCC_Targ *v, int k) {
+    RCC_Cx c;
+    RCC_Decl a;
+    RCC_Dcl dc;
+    memset(&a, 0, sizeof a);
+    RCC_xenter(S, &c, RCC_xtscope(S, tm, v, tm->sc), tm->p[i].tytok);
+    if (tm->p[i].pack) S->x->c.pidx = k;
+    RCC_xdeclarator(S, RCC_xdeclspec(S, &a), &dc, &a);
+    RCC_xrestorecx(S, &c);
+    return dc.ty->ref ? dc.ty : RCC_xdecayty(S, dc.ty);
+}
+
+/* The scalar or class that the type t of a value parameter, if it is just T, means with the i arguments v. */
+static RCC_Type *RCC_xgiven(const RCC_Type *t, const RCC_Targ *v, int i) {
+    if (t->xk != RCC_XK_PARAM || t->idx >= i || v[t->idx].k != RCC_A_TYPE || v[t->idx].exp) return NULL;
+    t = v[t->idx].ty;
+    return t->dep || t->ref || t->kind == RCC_ARRAY || t->kind == RCC_FUNC || RCC_xhasauto(t) ? NULL : t->uq;
+}
+
 /* Turns *g into an argument for parameter i, given the arguments before it. */
 static int RCC_xfixarg(RCC_State *S, RCC_Tmpl *tm, int i, const RCC_Targ *v, RCC_Targ *g) {
     RCC_Tparm *p = &tm->p[i];
     RCC_Type *t = p->ty;
     if (p->k == RCC_A_TYPE) return g->k == RCC_A_TYPE;
-    if (p->k == RCC_A_TMPL) return g->k == RCC_A_TMPL;
+    if (p->k == RCC_A_TMPL) return g->k == RCC_A_TMPL && (!g->d || p->tt->form == (g->d->tm->kind == RCC_TM_CONCEPT || g->d->tm->kind == RCC_TM_VAR ? g->d->tm->kind : g->d->tm->form));
     if (g->k == RCC_A_EXPR) return 1;
     if (g->k != RCC_A_VAL && g->k != RCC_A_ADDR) return 0;
-    if (t->dep && !RCC_xhasauto(t)) {
-        RCC_Cx k;
-        RCC_Decl a;
-        RCC_Dcl dc;
+    if (RCC_xgiven(t, v, i)) t = RCC_xgiven(t, v, i);
+    else if (t->dep && !RCC_xhasauto(t)) {
         if (RCC_xdepargs(v, i)) return 1;
-        memset(&a, 0, sizeof a);
-        RCC_xenter(S, &k, RCC_xtscope(S, tm, v, tm->sc), p->tytok);
-        t = RCC_xdeclspec(S, &a);
-        RCC_xdeclarator(S, t, &dc, &a);
-        t = RCC_xdecayty(S, dc.ty);
-        if (dc.ty->ref) t = dc.ty;
-        RCC_xrestorecx(S, &k);
+        t = RCC_xparmty(S, tm, i, v, p->pack ? (int)(g - v[i].pack) : 0);
     }
-    if (RCC_xhasauto(t) || t->xk == RCC_XK_CTAD) return 1;
-    if (g->ty == t) return 1;
+    if (g->ty == t || t->xk == RCC_XK_CTAD) return 1;
+    if (g->ty && g->ty->ref && !t->ref && !RCC_xhasauto(t)) { /* the value of the object that was named */
+        RCC_Node *n = RCC_xbindarg(S, tm->sc, S->x->y_this, g)->init;
+        int ok;
+        RCC_xpushfn(S);
+        RCC_xevalfn(S);
+        ok = n && RCC_xconstant(S, RCC_xconvert(S, n, t, 0, "template argument"), t, g);
+        RCC_xdropfn(S);
+        RCC_xpopfn(S);
+        return ok;
+    }
+    if (t->ref && g->ty && !g->ty->ref && !t->dep) { /* written as the address of the object */
+        if (g->k != RCC_A_ADDR || !g->d || g->v || !g->d->ty || (RCC_xuq(S, g->d->ty) != RCC_xuq(S, t->base) && (t->base->kind != RCC_FUNC || g->d->ty->kind != RCC_FUNC))) return 0;
+        g->ty = t;
+        return 1;
+    }
+    if (RCC_xhasauto(t)) { RCC_Targ q[1]; memset(q, 0, sizeof q); return t->dep || t->ref || !g->ty || t->uq->xk == RCC_XK_AUTO || t->xk == RCC_XK_DECLAUTO || RCC_xunify(S, t->uq, g->ty->uq, q, 1); }
     if (RCC_xisclass(g->ty) || RCC_xisclass(t)) return g->ty->uq == t->uq;
+    if (g->ty->xk == RCC_XK_MEMPTR && t->xk == RCC_XK_MEMPTR && !g->ty->dep && !t->dep && g->ty->cls->uq != t->cls->uq) return 0; /* no conversion to a derived class */
     if (g->k == RCC_A_VAL && t->uq == g->ty->uq) { g->ty = t; return 1; }
     if (g->k == RCC_A_ADDR) { g->ty = t; return 1; }
     {
@@ -185,7 +213,7 @@ static int RCC_xfixarg(RCC_State *S, RCC_Tmpl *tm, int i, const RCC_Targ *v, RCC
         int ok;
         RCC_xpushfn(S); /* never evaluated as part of the function around it */
         RCC_xevalfn(S);
-        ok = RCC_xconstant(S, RCC_xconvert(S, n, t, RCC_I_DIRECT, "template argument"), t, g);
+        ok = !(S->std >= 2011 && RCC_xnarrows(S, n, t)) && RCC_xconstant(S, RCC_xconvert(S, n, t, RCC_I_DIRECT, "template argument"), t, g);
         RCC_xdropfn(S);
         RCC_xpopfn(S);
         return ok;
@@ -199,7 +227,7 @@ static RCC_Tmpl *RCC_xtparms(RCC_State *S) {
     RCC_Tmpl *tm = RCC_alloc(S, &S->perm, sizeof *tm);
     RCC_Tparm v[128], *p;
     RCC_Tok *q;
-    int n = 0, base = S->x->c.tpbase, gt = S->x->c.nogt;
+    int n = 0, base = S->x->c.tpbase, gt = S->x->c.nogt, m, pidx = S->x->c.pidx;
     RCC_Decl *d;
     RCC_expect(S, '<');
     tm->sc = S->x->c.sc;
@@ -209,7 +237,18 @@ static RCC_Tmpl *RCC_xtparms(RCC_State *S) {
         p = &v[n];
         memset(p, 0, sizeof *p);
         d = NULL;
-        if (S->tok.k == RCC_K_template) {
+        if (S->x->c.npack && S->tok.k != RCC_K_class && !(S->tok.k == RCC_K_typename && RCC_LA(S, 2) != RCC_T_SCOPE) && (m = RCC_xparampack(S, &q)) >= 0) { p->fix = m + 1; S->x->c.pidx = 0; }
+        if (p->fix == 1) { /* template<T... v> with an empty T */
+            p->k = S->tok.k == RCC_K_template ? RCC_A_TMPL : RCC_A_VAL;
+            p->pack = 1;
+            p->ty = S->x->t_dep;
+            p->tt = tm;
+            p->name = q[-1].k == RCC_T_ID && q[-2].k == RCC_T_ELLIPSIS ? q[-1].u.id : NULL;
+            RCC_xseek(S, q);
+            d = RCC_newdecl(S, p->k == RCC_A_VAL ? RCC_D_VAL : RCC_D_TMPL, p->name, p->ty);
+            d->val = base + n;
+            d->building = 1;
+        } else if (S->tok.k == RCC_K_template) {
             RCC_Lctx *stk = S->x->c.lstk, *lc = S->x->c.lc;
             int sb = S->nscope, tb = S->x->c.tpbase;
             RCC_next(S);
@@ -219,12 +258,15 @@ static RCC_Tmpl *RCC_xtparms(RCC_State *S) {
             RCC_unbind(S, sb);
             S->x->c.lc = lc;
             S->x->c.tpbase = tb;
-            if (S->tok.k != RCC_K_class && S->tok.k != RCC_K_typename) RCC_expect(S, RCC_K_class);
+            p->tt->form = S->tok.k == RCC_K_concept ? RCC_TM_CONCEPT : S->tok.k == RCC_K_auto ? RCC_TM_VAR : 0;
+            if (p->tt->form) RCC_XSINCE(S->tok.loc, 2026, "a template parameter for concepts or variables");
+            else if (S->tok.k != RCC_K_class && S->tok.k != RCC_K_typename) RCC_error(S, S->tok.loc, "expected 'class'");
             if (S->tok.k == RCC_K_typename) RCC_XSINCE(S->tok.loc, 2017, "'typename' for a template parameter that is a template");
             RCC_next(S);
             p->k = RCC_A_TMPL;
             p->pack = (uint8_t)RCC_accept(S, RCC_T_ELLIPSIS);
             if (S->tok.k == RCC_T_ID) { p->name = S->tok.u.id; RCC_next(S); }
+            if (p->tt->form == RCC_TM_CONCEPT && p->name) { p->name->con = 1; S->x->nconcept++; }
             d = RCC_newdecl(S, RCC_D_TMPL, p->name, NULL);
             d->tm = RCC_alloc(S, &S->perm, sizeof *d->tm);
             *d->tm = *p->tt;
@@ -260,6 +302,7 @@ static RCC_Tmpl *RCC_xtparms(RCC_State *S) {
             p->name = dc.id.y;
             p->ty = dc.ty->ref ? dc.ty : RCC_xdecayty(S, dc.ty);
             if (dc.ty->xk == RCC_XK_AUTO) p->ty = dc.ty;
+            if (p->fix) p->ty = S->x->t_dep; /* each has its own */
             if (dc.ty->xk == RCC_XK_CTAD) RCC_XSINCE(p->tytok->loc, 2020, "a template parameter of class type");
             if (RCC_xhasauto(dc.ty)) RCC_XSINCE(p->tytok->loc, 2017, "a template parameter of type 'auto'");
             if (p->ty->kind == RCC_FLOAT || p->ty->kind == RCC_DOUBLE || p->ty->kind == RCC_LDOUBLE || RCC_xisclass(p->ty)) RCC_XSINCE(p->tytok->loc, 2020, "a template parameter of this type");
@@ -267,6 +310,8 @@ static RCC_Tmpl *RCC_xtparms(RCC_State *S) {
             d->val = base + n;
             d->building = 1;
         }
+        S->x->c.pidx = pidx;
+        if (p->fix) tm->hasfix = 1;
         if (d->name) {
             d->isref = p->pack;
             RCC_xbindlocal(S, d);
@@ -277,7 +322,7 @@ static RCC_Tmpl *RCC_xtparms(RCC_State *S) {
             for (;; q++) {
                 RCC_Tok *e;
                 if (q->k == '(' || q->k == '[' || q->k == '{') { q += q->len; continue; }
-                if (q->k == '<' && (e = RCC_xtargend(S, q)) != NULL) { q = e - 1; continue; }
+                if (q->k == '<' && (e = q[-1].k == ']' ? RCC_xangle(q) : RCC_xtargend(S, q)) != NULL) { q = e - 1; continue; }
                 if (q->k == ',' || q->k == '>' || q->k == RCC_T_EOF || q->k == ';') break;
             }
             RCC_xseek(S, q);
@@ -305,13 +350,13 @@ static RCC_Targ RCC_xonearg(RCC_State *S, int kind) {
     RCC_Type *want = S->x->argty;
     S->x->argty = NULL;
     memset(&g, 0, sizeof g);
-    if (kind != RCC_A_VAL && kind != RCC_A_TYPE && (S->tok.k == RCC_T_ID || S->tok.k == RCC_T_SCOPE)) { /* the name of a template? */
+    if (kind != RCC_A_VAL && kind != RCC_A_TYPE && (S->tok.k == RCC_T_ID || S->tok.k == RCC_T_SCOPE || (S->tok.k == '[' && RCC_LA(S, 1) == ':') || (S->tok.k == RCC_K_template && RCC_LA(S, 1) == '['))) { /* the name of a template? */
         RCC_Id id;
         RCC_Tmpl *tm;
         if (RCC_xid(S, &id, 0, NULL, NULL) && (S->tok.k == ',' || S->tok.k == '>' || S->tok.k == RCC_T_ELLIPSIS)) {
             tm = id.hasargs ? NULL : RCC_xtemplof(&id.l);
             if (!tm && !id.hasargs && id.l.d && id.l.d->kind == RCC_D_TYPEDEF && kind == RCC_A_TMPL && id.l.d->implicit && id.l.d->ty->td && id.l.d->ty->td->from) tm = id.l.d->ty->td->from;
-            if (tm && tm->kind != RCC_TM_FUNC && tm->kind != RCC_TM_VAR) {
+            if (tm && tm->kind != RCC_TM_FUNC) {
                 g.k = RCC_A_TMPL;
                 g.d = tm->kind == RCC_TM_PARAM ? NULL : tm->d;
                 g.v = tm->kind == RCC_TM_PARAM ? tm->depth : 0;
@@ -332,15 +377,22 @@ static RCC_Targ RCC_xonearg(RCC_State *S, int kind) {
         RCC_Node *n;
         RCC_xpushfn(S);
         RCC_xevalfn(S);
-        n = S->tok.k == '{' && want && !want->dep && want->xk != RCC_XK_CTAD ? RCC_xconvert(S, RCC_xbraces(S), want, 0, "template argument") : RCC_xassigncond(S);
+        n = S->tok.k == '{' && want && !want->dep ? RCC_xbraces(S) : RCC_xassigncond(S);
         e = RCC_POS(S);
-        if (want && want->xk == RCC_XK_CTAD && !RCC_xisdep(n)) want = RCC_xctad(S, want->td, n, 0, 0, st->loc);
+        if (st->k == '[' && st[1].k == ':' && e == st + st->len + 1 && !RCC_xmadespl(st)) RCC_error(S, st->loc, "a splice of an expression as a template argument needs parentheses");
+        if (want && want->ref && RCC_xhasauto(want) && !RCC_xisdep(n)) want = RCC_xautotype(S, want, n, st->loc);
+        if (want && want->xk == RCC_XK_CTAD && (n->op == RCC_N_XOVL || (n->op == RCC_N_XBRACE ? !RCC_xanydep(n->b) : !RCC_xisdep(n)))) {
+            want = n->op == RCC_N_XBRACE ? RCC_xctad(S, want->td, n->b, 1, 0, st->loc) : RCC_xctad(S, want->td, n, 0, 0, st->loc);
+            if (n->op == RCC_N_XOVL) n = RCC_xconvert(S, n, want, 0, "template argument");
+        }
+        if (n->op == RCC_N_XBRACE && !RCC_xanydep(n->b)) n = RCC_xconvert(S, n, want, 0, "template argument");
         if (RCC_xisdep(n) && n->op != RCC_N_XOVL) g = RCC_xdepexpr(S, n, st, e);
         else if (n->op == RCC_N_XOVL) {
             g.k = RCC_A_ADDR;
-            g.d = RCC_xaddrofovl(S, n, want);
+            g.d = RCC_xaddrofovl(S, n, want && (want->dep || RCC_xhasauto(want)) ? NULL : want);
+            if (!g.d && want && want->ref) g.d = RCC_xaddrofovl(S, n, NULL);
             if (!g.d) RCC_error(S, n->loc, "cannot tell which overload is meant");
-            g.ty = RCC_xptr(S, g.d->ty);
+            g.ty = g.d->meth && !g.d->stat ? RCC_xmfnode(S, g.d)->ty : RCC_xptr(S, g.d->ty);
         } else if (want && want->ref && !want->dep && !RCC_xisdep(n)) { /* names an object */
             n = RCC_xconvert(S, n, want, 0, "template argument");
             if (!RCC_xconstant(S, RCC_xaddr(S, n, RCC_xptr(S, want->base)), RCC_xptr(S, want->base), &g)) RCC_error(S, st->loc, "template argument is not constant%s%s", S->x->why ? ": " : "", S->x->why ? S->x->why : "");
@@ -348,8 +400,21 @@ static RCC_Targ RCC_xonearg(RCC_State *S, int kind) {
         } else if (!RCC_xconstant(S, n, want && !want->dep && (RCC_xisclass(n->ty) || RCC_xisclass(want)) ? want : NULL, &g)) RCC_error(S, st->loc, "template argument is not constant%s%s", S->x->why ? ": " : "", S->x->why ? S->x->why : "");
         RCC_xdropfn(S);
         RCC_xpopfn(S);
+        if (g.k == RCC_A_ADDR && g.d && g.d->temp) RCC_error(S, st->loc, "template argument refers to a temporary object");
     }
     return g;
+}
+
+/* Which parameter does argument number k belong to? */
+static int RCC_xparmat(const RCC_Tmpl *tm, int k) {
+    int i;
+    for (i = 0; i < tm->np && k > 0; i++) {
+        if (tm->p[i].pack && !tm->p[i].fix) return i + 1 == tm->np ? i : i + k;
+        k -= tm->p[i].fix ? tm->p[i].fix - 1 : 1;
+        if (k < 0) return i;
+    }
+    while (i < tm->np && tm->p[i].fix == 1) i++;
+    return k ? i + k : i;
 }
 
 /* Fits a list as written to the parameters: collects packs, converts values
@@ -360,7 +425,8 @@ static int RCC_xcanon(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *a, int n, RCC_
         RCC_Tparm *p = &tm->p[i];
         memset(&v[i], 0, sizeof v[i]);
         if (p->pack) {
-            int cnt = n - j;
+            int cnt = p->fix && n - j >= p->fix ? p->fix - 1 : n - j;
+            if (cnt < p->fix - 1 && !partial) return 0;
             if (cnt == 1 && a[j].k == RCC_A_PACK) { v[i] = a[j++]; continue; }
             v[i].k = RCC_A_PACK;
             v[i].n = cnt;
@@ -368,7 +434,7 @@ static int RCC_xcanon(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *a, int n, RCC_
             for (k = 0; k < cnt; k++) { v[i].pack[k] = a[j++]; if (!RCC_xfixarg(S, tm, i, v, &v[i].pack[k])) return 0; }
         } else if (j < n) {
             v[i] = a[j++];
-            if (v[i].exp) { RCC_Targ g = v[i]; g.exp = 0; if (g.k == RCC_A_EXPR) g.v = -1; if (g.k == RCC_A_TYPE) g.ty = S->x->t_dep; v[i] = g; j--; if (i + 1 == tm->np) j++; else if (!partial) { for (k = i + 1; k < tm->np; k++) { v[k] = g; if (tm->p[k].k == RCC_A_VAL) { memset(&v[k], 0, sizeof g); v[k].k = RCC_A_EXPR; v[k].v = -1; } } return 1; } continue; } /* an unknown number of arguments */
+            if (v[i].exp) { RCC_Targ g = v[i]; g.exp = 0; if (g.k == RCC_A_EXPR) g.v = -1; if (g.k == RCC_A_TYPE) g.ty = S->x->t_dep; v[i] = g; j--; if (i + 1 == tm->np) v[i] = a[j++]; else if (!partial) { v[i] = a[j]; for (k = i + 1; k < tm->np; k++) { v[k] = g; if (tm->p[k].k == RCC_A_VAL) { memset(&v[k], 0, sizeof g); v[k].k = RCC_A_EXPR; v[k].v = -1; } } return 1; } continue; } /* an unknown number of arguments */
             if (!RCC_xfixarg(S, tm, i, v, &v[i])) return 0;
         } else if (p->def) {
             RCC_Cx c;
@@ -376,7 +442,7 @@ static int RCC_xcanon(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *a, int n, RCC_
             RCC_xenter(S, &c, s, p->def);
             S->x->c.dep = (uint8_t)RCC_xdepargs(v, i);
             S->x->c.nogt = 1;
-            S->x->argty = p->ty;
+            S->x->argty = p->k == RCC_A_VAL && p->ty->dep && !RCC_xhasauto(p->ty) && !S->x->c.dep ? RCC_xparmty(S, tm, i, v, 0) : p->ty;
             v[i] = RCC_xonearg(S, p->k);
             RCC_xrestorecx(S, &c);
             if (!RCC_xfixarg(S, tm, i, v, &v[i])) return 0;
@@ -405,7 +471,7 @@ static void RCC_xttargs(RCC_State *S, RCC_Decl *d, RCC_Tmpl *tm, RCC_Targ **out,
 /* Parses <...>. With a template, the result fits its parameters. */
 static void RCC_xtargs(RCC_State *S, RCC_Tmpl *tm, RCC_Targ **out, int *n) {
     RCC_Targ small[32], *v = small, *r;
-    int cap = 32, cnt = 0, gt = S->x->c.nogt, i, kind = 0, old = S->x->c.pidx, un = S->x->c.uneval;
+    int cap = 32, cnt = 0, gt = S->x->c.nogt, i, j, kind = 0, old = S->x->c.pidx, un = S->x->c.uneval;
     uint32_t loc = S->tok.loc;
     const RCC_Tmpl *ft = S->x->argtm;
     S->x->argtm = NULL;
@@ -414,12 +480,28 @@ static void RCC_xtargs(RCC_State *S, RCC_Tmpl *tm, RCC_Targ **out, int *n) {
     while (S->tok.k != '>') {
         RCC_Tok *st = RCC_POS(S), *e;
         int m = RCC_xexpand(S, &e);
-        if (tm) kind = cnt < tm->np ? tm->p[cnt].k : tm->np && tm->p[tm->np - 1].pack ? tm->p[tm->np - 1].k : 0;
+        if (tm) { int q = tm->hasfix ? RCC_xparmat(tm, cnt) : cnt; kind = q < tm->np ? tm->p[q].k : tm->np && tm->p[tm->np - 1].pack ? tm->p[tm->np - 1].k : 0; }
         for (i = 0; i < (m < 0 ? 1 : m); i++) {
             if (m >= 0) { RCC_xseek(S, st); S->x->c.pidx = i; }
             if (cnt == cap) { RCC_Targ *w = RCC_alloc(S, &S->tmp, (size_t)cap * 2 * sizeof *w); memcpy(w, v, (size_t)cap * sizeof *w); v = w; cap *= 2; }
-            S->x->argty = tm && cnt < tm->np && kind == RCC_A_VAL ? tm->p[cnt].ty : NULL;
-            if (ft && cnt < ft->np && ft->p[cnt].k == RCC_A_VAL && (ft->p[cnt].ty->xk == RCC_XK_CTAD || RCC_xisclass(ft->p[cnt].ty))) { S->x->argty = ft->p[cnt].ty; kind = RCC_A_VAL; }
+            S->x->argty = tm && cnt < tm->np && kind == RCC_A_VAL && !tm->hasfix ? tm->p[cnt].ty : NULL;
+            if (tm && cnt >= tm->np && kind == RCC_A_VAL && !tm->p[tm->np - 1].ty->dep) S->x->argty = tm->p[tm->np - 1].ty;
+            if (ft && ft->np) {
+                const RCC_Tparm *p = &ft->p[cnt < ft->np ? cnt : ft->np - 1];
+                RCC_Type *t = p->k == RCC_A_VAL && cnt < ft->np ? RCC_xgiven(p->ty, v, cnt) : NULL;
+                if (t && RCC_xisclass(t)) { S->x->argty = t; kind = RCC_A_VAL; }
+                else if (p->k == RCC_A_VAL && (cnt < ft->np || p->pack) && !p->ty->dep && (p->ty->xk == RCC_XK_CTAD || RCC_xisclass(p->ty) || (p->ty->ref && (S->tok.k == RCC_T_ID || S->tok.k == RCC_T_SCOPE || S->tok.k == '*')))) { S->x->argty = p->ty; kind = RCC_A_VAL; }
+            }
+            if (tm && cnt < tm->np && S->x->argty && S->x->argty->dep && !RCC_xhasauto(S->x->argty)) {
+                RCC_Type *t = RCC_xgiven(S->x->argty, v, cnt);
+                int q = S->x->argty->idx;
+                if (t) S->x->argty = t;
+                else if (S->x->argty->xk == RCC_XK_PARAM && q < cnt && v[q].k == RCC_A_TYPE && v[q].ty->kind == RCC_FUNC && !v[q].ty->dep) S->x->argty = RCC_xptr(S, v[q].ty);
+                else if ((S->tok.k == '&' || S->tok.k == '{') && !RCC_xdepargs(v, cnt)) {
+                    for (j = 0; j < cnt && !tm->p[j].pack; j++) {}
+                    if (j == cnt) S->x->argty = RCC_xparmty(S, tm, cnt, v, 0);
+                }
+            }
             v[cnt] = RCC_xonearg(S, kind);
             if (m < 0 && RCC_accept(S, RCC_T_ELLIPSIS)) v[cnt].exp = 1;
             else if (m >= 0 && RCC_xdeparg(&v[cnt])) v[cnt].exp = 1;
@@ -503,6 +585,14 @@ static int RCC_xunifypack(RCC_State *S, RCC_Type *pt, const RCC_Targ *pa, const 
 static int RCC_xunifyargs(RCC_State *S, const RCC_Targ *p, int np, const RCC_Targ *a, int na, RCC_Targ *v, int n) {
     int i;
     for (i = 0; i < np; i++) {
+        if (p[i].exp && p[i].k != RCC_A_PACK && na > i && a[na - 1].k == RCC_A_PACK) { /* compare with the plain list */
+            int m = na - 1 + a[na - 1].n;
+            RCC_Targ *w = RCC_alloc(S, &S->tmp, (size_t)(m + 1) * sizeof *w);
+            memcpy(w, a, (size_t)(na - 1) * sizeof *w);
+            memcpy(w + na - 1, a[na - 1].pack, (size_t)a[na - 1].n * sizeof *w);
+            a = w;
+            na = m;
+        }
         if (p[i].exp && p[i].k != RCC_A_PACK) return RCC_xunifypack(S, p[i].k == RCC_A_TYPE ? p[i].ty : NULL, &p[i], a + i, na - i, v, n);
         if (i >= na) return 0;
         if (a[i].exp && a[i].k != RCC_A_PACK && !(p[i].exp)) return 0;
@@ -518,7 +608,10 @@ static int RCC_xunifyargs(RCC_State *S, const RCC_Targ *p, int np, const RCC_Tar
             if (a[i].k != RCC_A_TMPL) return 0;
             if (p[i].d ? p[i].d != a[i].d : !RCC_xsetarg(S, v, n, p[i].v, &a[i])) return 0;
             break;
-        case RCC_A_PACK: if (a[i].k != RCC_A_PACK || !RCC_xunifyargs(S, p[i].pack, p[i].n, a[i].pack, a[i].n, v, n)) return 0; break;
+        case RCC_A_PACK:
+            { int j = 0; while (j + 1 < p[i].n && !p[i].pack[j].exp) j++; if (j + 1 < p[i].n && a[i].k == RCC_A_PACK) break; } /* <T..., U...>: not deduced */
+            if (a[i].k != RCC_A_PACK || !RCC_xunifyargs(S, p[i].pack, p[i].n, a[i].pack, a[i].n, v, n)) return 0;
+            break;
         default: if (!RCC_xsameargs(&p[i], &a[i], 1)) return 0;
         }
     }
@@ -619,17 +712,62 @@ static int RCC_xunify(RCC_State *S, RCC_Type *p, RCC_Type *a, RCC_Targ *v, int n
     return p == a;
 }
 
+/* Do the parameters that two equal argument lists are made of have the same types? b may have more special ones. */
+static int RCC_xsamevals(RCC_State *S, const RCC_Tmpl *a, const RCC_Tmpl *b, int more) {
+    int i;
+    for (i = 0; i < a->npargs && i < b->npargs; i++) {
+        const RCC_Targ *p = &a->pargs[i], *q = &b->pargs[i];
+        RCC_Type *t, *u;
+        RCC_Targ v[1];
+        if (p->k != RCC_A_EXPR || q->k != RCC_A_EXPR || p->v < 0 || q->v < 0) continue;
+        t = a->p[p->v].ty;
+        u = b->p[q->v].ty;
+        memset(v, 0, sizeof v);
+        if (t != u && !(more && !t->dep && !u->dep && (RCC_xhasauto(t) || t->xk == RCC_XK_CTAD) && !t->ref && !u->ref && RCC_xunify(S, t->uq, u->uq, v, 1))) return !RCC_xhasauto(t) && !RCC_xhasauto(u);
+    }
+    return 1;
+}
+
+/* template<class T, T n>: finds T from the type of the value that n was given. */
+static void RCC_xvaltypes(RCC_State *S, RCC_Tmpl *tm, RCC_Targ *v) {
+    int i, j;
+    if (S->std < 2017) return;
+    for (i = 0; i < tm->np; i++) {
+        RCC_Type *t = tm->p[i].ty;
+        RCC_Targ *r;
+        if (tm->p[i].k != RCC_A_VAL || !t->dep || RCC_xhasauto(t)) continue;
+        for (j = 0; j < i; j++) if (!v[j].k && RCC_xmentions(t, j, j + 1)) break;
+        if (j == i) continue;
+        if (v[i].k == RCC_A_VAL || v[i].k == RCC_A_ADDR) { if (v[i].ty) RCC_xunify(S, t, v[i].ty, v, tm->np); continue; }
+        if (v[i].k != RCC_A_PACK) continue;
+        r = RCC_alloc(S, &S->tmp, (size_t)(v[i].n + 1) * sizeof *r);
+        for (j = 0; j < v[i].n && (r[j].ty = v[i].pack[j].ty) != NULL; j++) r[j].k = RCC_A_TYPE;
+        if (j == v[i].n) RCC_xunifypack(S, t, NULL, r, j, v, tm->np);
+    }
+}
+
 /* Matches a class, or if it does not fit, one of its bases. */
-static int RCC_xunifybase(RCC_State *S, RCC_Type *p, RCC_Type *a, RCC_Targ *v, int n) {
-    RCC_Targ *t = RCC_alloc(S, &S->tmp, (size_t)(n + 1) * sizeof *t);
+static RCC_Type *RCC_xunifybase(RCC_State *S, RCC_Type *p, RCC_Type *a, RCC_Targ *v, int n) {
+    RCC_Targ *t = RCC_alloc(S, &S->tmp, (size_t)(n + 1) * sizeof *t), *w = NULL;
+    RCC_Type *best = NULL;
     RCC_Cls *c;
     int i;
     memcpy(t, v, (size_t)n * sizeof *t);
-    if (RCC_xunify(S, p, a, t, n)) { memcpy(v, t, (size_t)n * sizeof *t); return 1; }
-    if ((p->xk != RCC_XK_TID && p->xk != RCC_XK_TTPARAM) || !RCC_xisclass(a) || !RCC_xcomplete(S, a)) return 0;
+    if (RCC_xunify(S, p, a, t, n)) { memcpy(v, t, (size_t)n * sizeof *t); return a; }
+    if ((p->xk != RCC_XK_TID && p->xk != RCC_XK_TTPARAM) || !RCC_xisclass(a) || !RCC_xcomplete(S, a)) return NULL;
     c = RCC_xclsof(a);
-    for (i = 0; i < c->nbase; i++) if (RCC_xunifybase(S, p, RCC_xqualto(S, c->base[i].ty, RCC_xcv(a)), v, n)) return 1;
-    return 0;
+    for (i = 0; i < c->nbase; i++) {
+        RCC_Type *r;
+        memcpy(t, v, (size_t)n * sizeof *t);
+        r = RCC_xunifybase(S, p, RCC_xqualto(S, c->base[i].ty, RCC_xcv(a)), t, n);
+        if (!r || (best && (r->uq == best->uq || RCC_xbase(S, best, r, NULL)))) continue; /* a base of what matches already */
+        if (best && !RCC_xbase(S, r, best, NULL)) return NULL;
+        best = r;
+        if (!w) w = RCC_alloc(S, &S->tmp, (size_t)(n + 1) * sizeof *w);
+        memcpy(w, t, (size_t)n * sizeof *t);
+    }
+    if (best) memcpy(v, w, (size_t)n * sizeof *t);
+    return best;
 }
 
 static int RCC_xmentarg(const RCC_Targ *a, int n, int from, int to) {
@@ -685,7 +823,7 @@ static int RCC_xdeducearg(RCC_State *S, RCC_Type *p, RCC_Node *a, RCC_Targ *v, i
         if (el) { for (e = a->b; e; e = e->next) if (!RCC_xdeducearg(S, el, e, v, n)) return 0; return 1; }
         if (q->kind == RCC_ARRAY && p->ref) {
             if (q->args && q->args->k == RCC_A_EXPR && q->args->v >= 0) { RCC_Targ g; memset(&g, 0, sizeof g); g.k = RCC_A_VAL; g.ty = S->t_size; g.v = RCC_xelemcount(a); if (!RCC_xsetarg(S, v, n, q->args->v, &g)) return 0; }
-            for (e = a->b; e; e = e->next) if (!RCC_xdeducearg(S, q->base->uq, e, v, n)) return 0;
+            for (e = a->b; e; e = e->next) if (!RCC_xdeducearg(S, q->base->kind == RCC_ARRAY ? RCC_xref(S, q->base, 2) : q->base->uq, e, v, n)) return 0;
         }
         return 1;
     }
@@ -725,10 +863,10 @@ static int RCC_xdeducearg(RCC_State *S, RCC_Type *p, RCC_Node *a, RCC_Targ *v, i
     if (RCC_xisptr(p) && RCC_xisptr(t)) {
         RCC_Type *pb = p->base, *tb = t->base;
         if (pb->kind == RCC_FUNC && tb->kind == RCC_FUNC) return RCC_xunify(S, pb, tb, v, n);
-        return RCC_xunifybase(S, pb, RCC_xaddcv(S, p, t)->base, v, n);
+        return RCC_xunifybase(S, pb, RCC_xaddcv(S, p, t)->base, v, n) != NULL;
     }
     if (p->xk == RCC_XK_MEMPTR && t->xk == RCC_XK_MEMPTR && t->base->kind != RCC_FUNC) t = RCC_xmemptr(S, t->cls, RCC_xqual(S, t->base, RCC_xcv(p->base)));
-    return RCC_xunifybase(S, p, t, v, n);
+    return RCC_xunifybase(S, p, t, v, n) != NULL;
 }
 
 /* ---- specializations ---- */
@@ -788,10 +926,9 @@ static RCC_Type *RCC_xspecialize(RCC_State *S, RCC_Decl *t, RCC_Targ *args, int 
     if (n != tm->np || (n && !args[n - 1].k)) { RCC_Targ *v = RCC_alloc(S, &S->perm, (size_t)(tm->np + 1) * sizeof *v); if (!RCC_xcanon(S, tm, args, n, v, 0)) RCC_error(S, loc, "wrong template arguments for '%s'", t->name->name); args = v; n = tm->np; }
     if (tm->kind == RCC_TM_ALIAS) {
         RCC_Cx k;
-        RCC_Spec **ps = dep ? NULL : RCC_xspecslot(S, tm, args, n);
-        if (ps && (*ps)->d) return (*ps)->d->ty;
+        s = dep ? NULL : *RCC_xspecslot(S, tm, args, n);
+        if (s && s->d) return s->d->ty;
         if (!dep && !RCC_xfits(S, tm, args, NULL)) RCC_error(S, loc, "the constraints of '%s' are not satisfied", t->name->name);
-        s = ps ? *ps : NULL;
         RCC_xnest(S, loc);
         RCC_xenter(S, &k, RCC_xtscope(S, tm, args, tm->sc), tm->tok);
         S->x->c.dep = (uint8_t)dep;
@@ -848,6 +985,7 @@ static RCC_Tmpl *RCC_xpickpart(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *args,
             RCC_Cx k;
             RCC_Targ *w;
             int m;
+            RCC_xvaltypes(S, p, v);
             for (i = 0; i < p->np; i++) {
                 v[i].exp = 0;
                 if (v[i].k == RCC_A_PACK) v[i].v = 0;
@@ -857,7 +995,7 @@ static RCC_Tmpl *RCC_xpickpart(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *args,
                 else if (!RCC_xfixarg(S, p, i, v, &v[i])) break;
             }
             if (i == p->np) {
-                RCC_xenter(S, &k, RCC_xtscope(S, p, v, tm->sc), p->pargtok);
+                RCC_xenter(S, &k, RCC_xtscope(S, p, v, p->sc), p->pargtok);
                 RCC_xtargs(S, tm, &w, &m);
                 ok = m == n && RCC_xsameargs(w, args, n);
                 RCC_xrestorecx(S, &k);
@@ -869,10 +1007,10 @@ static RCC_Tmpl *RCC_xpickpart(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *args,
             RCC_Targ *t = RCC_alloc(S, &S->tmp, (size_t)(best->np + p->np + 1) * sizeof *t);
             int pb, bp;
             for (i = 0; i < best->np; i++) t[i].exp = best->p[i].pack;
-            pb = RCC_xunifyargs(S, best->pargs, best->npargs, p->pargs, p->npargs, t, best->np);
+            pb = RCC_xunifyargs(S, best->pargs, best->npargs, p->pargs, p->npargs, t, best->np) && RCC_xsamevals(S, best, p, 1);
             memset(t, 0, (size_t)(best->np + p->np) * sizeof *t);
             for (i = 0; i < p->np; i++) t[i].exp = p->p[i].pack;
-            bp = RCC_xunifyargs(S, p->pargs, p->npargs, best->pargs, best->npargs, t, p->np);
+            bp = RCC_xunifyargs(S, p->pargs, p->npargs, best->pargs, best->npargs, t, p->np) && RCC_xsamevals(S, p, best, 1);
             if (bp && pb && (i = RCC_xconcmp(S, best, NULL, p, NULL)) != 0) { if (i > 0) continue; pb = 1; bp = 0; }
             if (bp && !pb) continue;
             amb = pb == bp;
@@ -888,30 +1026,56 @@ static RCC_Tmpl *RCC_xpickpart(RCC_State *S, RCC_Tmpl *tm, const RCC_Targ *args,
 }
 
 /* template<class T> template<class U> struct A<T>::B { ... }; is the
-   definition of the member template tm of a specialization of A. */
-static void RCC_xattachcls(RCC_State *S, RCC_Tmpl *tm) {
+   definition of the member template tm of a specialization of A, or of a
+   partial specialization of it: struct A<T>::B<U *> { ... }; The same for
+   variables. Whatever was seen earlier is not looked at again. */
+static void RCC_xattachtm(RCC_State *S, RCC_Tmpl *tm) {
     RCC_Scp *s = tm->d->sc;
-    RCC_Tok *p;
-    RCC_Oml *o = NULL;
+    RCC_Tok *p, *st, *e;
+    RCC_Oml *o;
     RCC_Cx k;
-    RCC_Tmpl *u;
-    if (tm->body || !s || s->kind != RCC_S_CLASS || !s->cls->intmpl) return;
-    while ((o = RCC_xomlfor(S, s->cls, tm->d->name, 1, &s, &p, o)) != NULL) {
+    RCC_Tmpl *u, **q;
+    RCC_Decl a;
+    RCC_Dcl dc;
+    int var = tm->kind == RCC_TM_VAR;
+    if (!s || s->kind != RCC_S_CLASS || !s->cls->intmpl) return;
+    while ((o = RCC_xomlfor(S, s->cls, tm->d->name, !var, &s, &p, tm->seen)) != NULL) {
+        tm->seen = o;
         if (p->k == RCC_K_template) {
             RCC_xenter(S, &k, s, p);
             S->x->c.dep = 1;
             RCC_next(S);
             u = RCC_xtparms(S);
-            p = RCC_POS(S);
+            u->kind = tm->kind;
+            u->tok = st = RCC_POS(S);
+            u->sc = s;
+            u->d = tm->d;
+            if (var) {
+                memset(&a, 0, sizeof a);
+                RCC_xdeclarator(S, RCC_xdeclspec(S, &a), &dc, &a);
+                if (dc.id.hasargs) { u->pargs = dc.id.args; u->npargs = dc.id.nargs; for (u->pargtok = st; !(u->pargtok->k == RCC_T_ID && u->pargtok->u.id == tm->d->name && u->pargtok[1].k == '<'); u->pargtok++) {} u->pargtok++; }
+            } else {
+                for (p = st; p->k != '{' && p->k != ':'; p += p->k == '(' ? p->len + 1 : 1) if (p[-1].k == RCC_T_SCOPE && p->u.id == tm->d->name && p[1].k == '<') {
+                    u->pargtok = p + 1;
+                    if ((e = RCC_xangle(p + 1)) == NULL) break;
+                    RCC_xseek(S, p + 1);
+                    RCC_xtargs(S, tm, &u->pargs, &u->npargs);
+                    p = e - 1;
+                }
+                u->body = p - (p[-1].k == RCC_T_ID && p[-1].u.id == S->x->y_final);
+            }
             RCC_xrestorecx(S, &k);
-            if (u->np == tm->np) {
+            if (u->pargtok) {
+                u->prim = tm;
+                for (q = &tm->parts; *q && !((*q)->npargs == u->npargs && RCC_xsameargs((*q)->pargs, u->pargs, u->npargs) && RCC_xsamecon(*q, u)); q = &(*q)->nextpart) {}
+                if (*q) u->nextpart = (*q)->nextpart; /* declared in the class */
+                *q = u;
+            } else if (u->np == tm->np && !tm->body) {
                 RCC_xmergeparms(tm, u);
                 tm->p = u->p;
-                tm->tok = p;
+                tm->tok = st;
                 tm->sc = s;
-                while (p->k != '{' && p->k != ':') p += p->k == '(' ? p->len + 1 : 1;
-                tm->body = p - (p[-1].k == RCC_T_ID && p[-1].u.id == S->x->y_final);
-                return;
+                tm->body = u->body;
             }
         }
         s = tm->d->sc;
@@ -926,9 +1090,12 @@ static int RCC_xinstcls(RCC_State *S, RCC_Cls *c) {
     RCC_Cx k;
     RCC_Decl b;
     int expl = S->x->expl;
-    RCC_xattachcls(S, tm);
+    RCC_xattachtm(S, tm);
+    if (c->picking && c->picking <= S->x->instdepth) return 0; /* needed to find out which specialization it is */
+    c->picking = S->x->instdepth + 1;
     p = tm->parts ? RCC_xpickpart(S, tm, c->d->targs, c->d->ntargs, &v, c->d->loc) : NULL;
-    if (p) c->sc->up = RCC_xtscope(S, p, v, tm->sc);
+    c->picking = 0;
+    if (p) c->sc->up = RCC_xtscope(S, p, v, p->sc);
     else {
         p = tm;
         if (c->incomplete && p->body) c->sc->up = RCC_xtscope(S, p, c->d->targs, tm->sc); /* the definition may name the parameters differently */
@@ -937,7 +1104,7 @@ static int RCC_xinstcls(RCC_State *S, RCC_Cls *c) {
     c->d->alt = p->d;
     c->part = p;
     c->pargs = v ? v : c->d->targs;
-    S->x->soft = NULL;
+    if (!tm->isplain) S->x->soft = NULL;
     S->x->expl = 0;
     RCC_xnest(S, c->d->loc);
     RCC_xenter(S, &k, c->sc->up, p->tok);
@@ -970,15 +1137,16 @@ static RCC_Decl *RCC_xvarspec(RCC_State *S, RCC_Decl *t, RCC_Targ *args, int n, 
     s = *RCC_xspecslot(S, tm, args, n);
     if (s->d) return s->d;
     if (!RCC_xfits(S, tm, s->args, NULL)) RCC_error(S, loc, "the constraints of '%s' are not satisfied", t->name->name);
+    RCC_xattachtm(S, tm);
     p = tm->parts ? RCC_xpickpart(S, tm, s->args, n, &v, loc) : NULL;
-    sc = RCC_xtscope(S, p ? p : tm, p ? v : s->args, tm->sc);
     if (!p) p = tm;
+    sc = RCC_xtscope(S, p, p != tm ? v : s->args, p->sc);
     memset(&a, 0, sizeof a);
     RCC_xenter(S, &k, sc, p->tok);
     ty = RCC_xdeclspec(S, &a);
     RCC_xdeclarator(S, ty, &dc, &a);
     d = RCC_xnewdecl(S, RCC_D_VAR, t->name, a.cexpr ? RCC_xqual(S, dc.ty, RCC_CONST) : dc.ty);
-    d->sc = tm->sc;
+    d->sc = t->sc;
     d->ns = sc;
     d->from = tm;
     d->targs = s->args;
@@ -1114,14 +1282,16 @@ static RCC_Decl *RCC_xdeduce(RCC_State *S, RCC_Decl *t, RCC_Targ *ex, int nex, R
         }
         if (j < nex && ex[j].k) goto fail;
     }
-    if (conv) {
+    if (conv && (conv == 1 || t->ty->base->dep)) {
         RCC_Type *p = t->ty->base, *a = want;
         if (a->ref && !p->ref) a = a->base->uq; else if (a->ref && p->ref) { a = a->base; p = p->base; a = RCC_xqual(S, a, RCC_xcv(p)); }
         else if (p->ref) p = p->base;
         if (!want->ref) { p = p->uq; a = a->uq; }
         a = RCC_xaddcv(S, p, a);
         if (!RCC_xunify(S, p, a, v, np)) goto fail;
-    } else if (want) {
+    }
+    if (conv == 1) {}
+    else if (want && !conv) {
         RCC_Type *p = t->ty;
         if (RCC_xhasauto(p->base)) p = RCC_xfunc(S, want->base, p->params, p->variadic, p->fq, p->scoped);
         if (p->dep ? !RCC_xunify(S, p, want, v, np) : p != want) goto fail;
@@ -1142,7 +1312,8 @@ static RCC_Decl *RCC_xdeduce(RCC_State *S, RCC_Decl *t, RCC_Targ *ex, int nex, R
                 pk = RCC_alloc(S, &S->tmp, (size_t)(np + 1) * sizeof *pk);
                 for (j = 0; a; a = a->next, j++) {
                     for (i = 0; i < np; i++) { tv[i] = v[i]; if (v[i].exp) { memset(&tv[i], 0, sizeof *tv); if (v[i].k == RCC_A_PACK && j < v[i].n) tv[i] = v[i].pack[j]; tv[i].exp = 1; } }
-                    if (!RCC_xdeducearg(S, p->ty, a, tv, np)) goto fail;
+                    for (i = 0; i < np; i++) if (!tv[i].k && RCC_xmentions(p->ty, i, i + 1)) break;
+                    if (i < np && !RCC_xdeducearg(S, p->ty, a, tv, np)) goto fail; /* not if all of it was written */
                     for (i = 0; i < np; i++) {
                         if (!v[i].exp) { v[i] = tv[i]; continue; }
                         if (!tv[i].k) continue;
@@ -1161,6 +1332,7 @@ static RCC_Decl *RCC_xdeduce(RCC_State *S, RCC_Decl *t, RCC_Targ *ex, int nex, R
         }
     }
     (void)nargs;
+    RCC_xvaltypes(S, tm, v);
     for (i = 0; i < np; i++) { /* the rest are empty packs and defaults */
         uint8_t pk = v[i].exp;
         RCC_Tparm *p = &tm->p[i];
@@ -1176,12 +1348,24 @@ static RCC_Decl *RCC_xdeduce(RCC_State *S, RCC_Decl *t, RCC_Targ *ex, int nex, R
             RCC_Cx c;
             RCC_xenter(S, &c, RCC_xtscope(S, tm, v, p->defsc ? p->defsc : tm->sc), p->def);
             S->x->c.nogt = 1;
+            S->x->argty = p->k != RCC_A_VAL ? NULL : p->ty->dep && !RCC_xhasauto(p->ty) ? RCC_xparmty(S, tm, i, v, 0) : p->ty;
             v[i] = RCC_xonearg(S, p->k);
             RCC_xrestorecx(S, &c);
             if (!RCC_xfixarg(S, tm, i, v, &v[i])) goto fail;
         }
     }
     if (RCC_xdepargs(v, np)) goto fail;
+    if (args && !conv && !want) { /* a plain argument that cannot become the known type of its parameter: no need to find out the rest */
+        const RCC_Field *p = RCC_xparms(t);
+        RCC_Node *a = args;
+        for (; p && a && !p->pack; p = p->next, a = a->next) {
+            RCC_Ics c;
+            if (p->ty->dep || RCC_xnoref(p->ty)->kind == RCC_ARRAY || RCC_xisclass(RCC_xnoref(p->ty)) || a->ty->dep || RCC_xisclass(a->ty) || a->op == RCC_N_XBRACE || a->op == RCC_N_XOVL || a->op == RCC_N_XDEP) continue;
+            memset(&c, 0, sizeof c);
+            RCC_xics(S, a, p->ty, 0, &c);
+            if (c.rank == RCC_CV_NO) goto fail;
+        }
+    }
     d = RCC_xapplyargs(S, t, v, np);
     if (d->del == 9) d = NULL;
 fail:
@@ -1244,6 +1428,11 @@ static int RCC_xmorespecial(RCC_State *S, RCC_Decl *a, RCC_Decl *b, int nargs) {
     return 0;
 }
 
+/* Whether d can throw is part of its type, but only looked at when its address is needed. */
+static void RCC_xnxtype(RCC_State *S, RCC_Decl *d) {
+    if (S->std >= 2017 && d->nxtok && !d->tm && !d->ty->scoped && RCC_xnothrowfn(S, d)) d->ty = RCC_xfunc(S, d->ty->base, d->ty->params, d->ty->variadic, d->ty->fq, 1);
+}
+
 /* The function of an overload set that has the type want, if there is one. */
 static RCC_Decl *RCC_xaddrofovl(RCC_State *S, RCC_Node *n, RCC_Type *want) {
     RCC_Ovl *o = RCC_OVL(n);
@@ -1264,6 +1453,7 @@ static RCC_Decl *RCC_xaddrofovl(RCC_State *S, RCC_Node *n, RCC_Type *want) {
             d = RCC_xdeduce(S, d, o->args, o->hasargs ? o->nargs : 0, NULL, 0, NULL, want, 0);
             if (!d && want && want->scoped) d = RCC_xdeduce(S, t, o->args, o->hasargs ? o->nargs : 0, NULL, 0, NULL, RCC_xfunc(S, want->base, want->params, want->variadic, want->fq, 0), 0);
             if (!d) continue;
+            if (want && want->scoped) { RCC_xnxtype(S, d); if (!d->ty->scoped) continue; }
             if (want) { RCC_xneedret(S, d); if (!RCC_xsamesig(d->ty, want, 1) || d->ty->base != want->base) continue; }
             if (r && !rt) continue;
             if (rt && RCC_xmorespecial(S, t, rt, -1) <= 0) { if (d != r) cnt++; continue; }
@@ -1274,19 +1464,21 @@ static RCC_Decl *RCC_xaddrofovl(RCC_State *S, RCC_Node *n, RCC_Type *want) {
             if (o->hasargs) continue;
             if (want) {
                 RCC_xneedret(S, d);
+                if (want->scoped) RCC_xnxtype(S, d);
                 if (RCC_xsamesig(d->ty, want, 1) && d->ty->base == want->base && (d->ty->scoped || !want->scoped)) {
                     if (o->l.in && d->sc->cls) RCC_xaccess(S, o->l.in, d, NULL, n->loc);
                     return d;
                 }
                 continue;
             }
+            if (d->reqtok && !RCC_xreqok(S, d)) continue;
             if (r && !(r->sc == d->sc && r->ty == d->ty)) cnt++;
             r = d;
             cnt += !cnt;
         }
     }
     if (!want && cnt != 1) return NULL;
-    if (r) RCC_xneedret(S, r);
+    if (r) { RCC_xneedret(S, r); RCC_xnxtype(S, r); }
     if (r && o->l.in && r->sc->cls) RCC_xaccess(S, o->l.in, r, NULL, n->loc);
     if (r && r->imm && S->f && !S->x->c.uneval && !S->x->fn.inceval && !S->x->c.imm && S->curfn && !S->curfn->cexpr) RCC_error(S, n->loc, "the address of the consteval function '%s' is only known to the compiler", RCC_xdeclstr(S, r));
     return r;
@@ -1571,7 +1763,7 @@ static void RCC_xclasstmpl(RCC_State *S, RCC_Tmpl *tm, RCC_Lctx *lc) {
         tm->sc = old->sc;
         tm->prim = old;
         tm->d = old->d;
-        { RCC_Tmpl **q; for (q = &old->parts; *q; q = &(*q)->nextpart) if (RCC_xsamecon(*q, tm) && (*q)->npargs == tm->npargs && RCC_xsameargs((*q)->pargs, tm->pargs, tm->npargs)) break; if (*q) { old = *q; if (S->tok.k != ';') { old->p = tm->p; old->tok = tm->tok; old->pargtok = tm->pargtok; } tm = old; } else *q = tm; }
+        { RCC_Tmpl **q; for (q = &old->parts; *q; q = &(*q)->nextpart) if (RCC_xsamecon(*q, tm) && RCC_xsamevals(S, *q, tm, 0) && (*q)->npargs == tm->npargs && RCC_xsameargs((*q)->pargs, tm->pargs, tm->npargs)) break; if (*q) { old = *q; if (S->tok.k != ';') { old->p = tm->p; old->tok = tm->tok; old->pargtok = tm->pargtok; } tm = old; } else *q = tm; }
     } else {
         RCC_xseek(S, e);
         if (old) {
@@ -1595,7 +1787,8 @@ static void RCC_xclasstmpl(RCC_State *S, RCC_Tmpl *tm, RCC_Lctx *lc) {
     if (tm->body) RCC_xredef(S, p->loc, y->name);
     tm->body = RCC_POS(S);
     if (a.tags) tm->d->tags = a.tags;
-    while (S->tok.k != '{') { if (S->tok.k == '(') RCC_xskip(S); else if (S->tok.k == ';' || S->tok.k == RCC_T_EOF) RCC_expect(S, '{'); else RCC_next(S); }
+    RCC_xseek(S, RCC_xclassbrace(RCC_POS(S)));
+    if (S->tok.k != '{') RCC_expect(S, '{');
     RCC_xskip(S);
     RCC_xattrs(S, NULL);
     RCC_expect(S, ';');
@@ -1885,6 +2078,10 @@ static RCC_Decl *RCC_xspecof(RCC_State *S, RCC_Dcl *dc, RCC_Decl *a) {
     { RCC_Fl *f, *l = NULL; for (f = o.l.fn; f; f = f->next) if (f->d->tm) l = RCC_xfl(S, f->d, l); o.l.fn = l; }
     d = RCC_xaddrofovl(S, &n, dc->ty);
     if (!d && !dc->ty->scoped) d = RCC_xaddrofovl(S, &n, RCC_xfunc(S, dc->ty->base, dc->ty->params, dc->ty->variadic, dc->ty->fq, 1)); /* "noexcept" may be left out */
+    if (!d && RCC_xhasauto(dc->ty->base)) { /* the return type follows from the body */
+        RCC_Fl *f;
+        for (f = o.l.fn; f && !d; f = f->next) if (RCC_xhasauto(f->d->ty->base)) d = RCC_xdeduce(S, f->d, o.args, o.nargs, NULL, 0, NULL, dc->ty, 0);
+    }
     if (!d) RCC_error(S, dc->loc, "'%s' does not match any template", dc->id.y->name);
     if (S->x->expl) {
         d->btok = NULL;
@@ -2035,6 +2232,7 @@ static RCC_Decl *RCC_xguess1(RCC_State *S, RCC_Tmpl *tm, RCC_Type *self) {
     nt->p = RCC_alloc(S, &S->perm, (size_t)(n + 1) * sizeof *nt->p);
     memcpy(nt->p, tm->p, (size_t)tm->np * sizeof *nt->p);
     if (h) memcpy(nt->p + tm->np, h->p, (size_t)h->np * sizeof *nt->p);
+    for (n = tm->np; n < nt->np; n++) if (!nt->p[n].defsc) nt->p[n].defsc = S->x->c.sc; /* default arguments may name members */
     d = RCC_xnewdecl(S, RCC_D_FUNC, tm->d->name, RCC_xfunc(S, self, dc.ty->params, dc.ty->variadic, 0, 0));
     d->tm = nt;
     nt->d = d;
@@ -2045,6 +2243,12 @@ static RCC_Decl *RCC_xguess1(RCC_State *S, RCC_Tmpl *tm, RCC_Type *self) {
     dc.req = NULL; /* checked for the constructor itself */
     RCC_xabbreviated(S, nt, &dc);
     return d;
+}
+
+/* Does the declaration at p have an initializer, but no parameters? */
+static int RCC_xinitfirst(const RCC_Tok *p) {
+    for (; p->k != '=' && p->k != ';' && p->k != '{'; p++) if (p->k == '(') return 0;
+    return p->k == '=';
 }
 
 /* Reads the constructors of the class template tm with its parameters unknown.
@@ -2063,7 +2267,7 @@ static void RCC_xguess(RCC_State *S, RCC_Tmpl *tm) {
     c = RCC_xnewclass(S, RCC_STRUCT, tm->d->name, RCC_xtscope(S, tm, v, tm->sc));
     c->d->from = tm;
     RCC_xentry(S, c->sc, tm->d->name, 1)->d->ty = self;
-    while (p->k != '{') p += p->k == '(' ? p->len + 1 : 1;
+    p = RCC_xclassbrace(p);
     for (pos = p + 1; pos->k != '}'; pos = next) {
         p = pos;
         if (p->k == ';') { next = p + 1; continue; }
@@ -2075,7 +2279,8 @@ static void RCC_xguess(RCC_State *S, RCC_Tmpl *tm) {
             if (q->k == RCC_K___attribute__ || (q->k == RCC_K_explicit && q[1].k == '(')) { q++; q += q->len; }
             q++;
         }
-        i = q->k == RCC_T_ID && q->u.id == tm->d->name && q[1].k == '(' ? 2 : p->k == RCC_K_typedef || (p->k == RCC_K_using && p[1].k == RCC_T_ID);
+        i = q->k == RCC_T_ID && q->u.id == tm->d->name && q[1].k == '(' ? 2 : p->k == RCC_K_typedef || (q->k == RCC_K_using && q[1].k == RCC_T_ID) || q->k == RCC_K_enum || q->k == RCC_K_struct || q->k == RCC_K_class ||
+            (p->k == RCC_K_template && q->k == RCC_K_static && q[1].k == RCC_K_constexpr && RCC_xinitfirst(q));
         RCC_xenter(S, &k, c->sc, p);
         RCC_xskipdecl(S);
         next = RCC_POS(S);
@@ -2103,6 +2308,15 @@ static void RCC_xguess(RCC_State *S, RCC_Tmpl *tm) {
             RCC_xrestorecx(S, &k);
             RCC_xsoftout(S, &s, 0);
         } else RCC_xsoftout(S, &s, 1);
+    }
+    { /* from an object of the class itself */
+        RCC_Field *f = RCC_alloc(S, &S->perm, sizeof *f);
+        RCC_Tmpl *nt;
+        f->ty = self;
+        f->bitw = -1;
+        nt = RCC_xaggguide(S, tm, self, f);
+        nt->guess = 5;
+        tm->copyg = nt->d;
     }
     if (!tm->ctorg) { /* as if it had a constructor without parameters */
         RCC_Tmpl *nt = RCC_xaggguide(S, tm, self, NULL);
@@ -2183,6 +2397,7 @@ static void RCC_xguessagg(RCC_State *S, RCC_Tmpl *tm, RCC_Cls *c, RCC_Type *self
         g->bitw = -1;
         g->ty = f->ty->kind == RCC_ARRAY ? RCC_xref(S, f->ty, 2) : f->ty->ref ? f->ty : f->ty->uq;
         g->def = tm->body; /* may be left out */
+        g->name = f->name;
         *o->end = g;
         o->end = &g->next;
     }
@@ -2191,7 +2406,7 @@ static void RCC_xguessagg(RCC_State *S, RCC_Tmpl *tm, RCC_Cls *c, RCC_Type *self
 }
 
 /* Which of two implicit guides is better: from the class itself, or from a base. */
-static int RCC_xguessrank(const RCC_Tmpl *t) { return t->guess == 3 ? 3 + !!t->orig->tm->guess : !!t->guess; }
+static int RCC_xguessrank(const RCC_Tmpl *t) { return t->guess == 3 ? 4 + !!t->orig->tm->guess : t->guess == 5 ? 1 : 2 * !!t->guess; }
 
 /* The guide b of a base, with known types, as one for the class template tm that
    has pat as that base; NULL if it does not say what the arguments of tm are. */
@@ -2226,7 +2441,7 @@ static int RCC_xinhguides(RCC_State *S, RCC_Tmpl *tm, RCC_CandIn *in, int n) {
         RCC_Tmpl *bt = h->ty->td->tm;
         RCC_CandIn *c = RCC_alloc(S, &S->tmp, 128 * sizeof *c);
         int m = 0;
-        RCC_xattachcls(S, bt);
+        RCC_xattachtm(S, bt);
         if (!bt->guess && bt->body) RCC_xguess(S, bt);
         for (f = bt->guides; f; f = f->next) if (m < 128) c[m++].d = f->d;
         for (f = bt->ctorg; f; f = f->next) if (m < 128 && (!f->d->tm || (f->d->tm->guess != 2 && f->d->tm->guess != 4))) c[m++].d = f->d;
@@ -2255,13 +2470,49 @@ static int RCC_xinhguides(RCC_State *S, RCC_Tmpl *tm, RCC_CandIn *in, int n) {
     return n;
 }
 
+/* The constructor at loc of the class ty made from tm, for the guide t with the arguments args. */
+static RCC_Decl *RCC_xguessctor(RCC_State *S, RCC_Type *ty, const RCC_Decl *t, RCC_Targ *args, int n) {
+    RCC_Name *e = RCC_xentry(S, RCC_xclsof(ty)->sc, S->x->y_ctor, 0);
+    RCC_Fl *f;
+    int np = t->tm->prim->np;
+    for (f = e ? e->fn : NULL; f; f = f->next) if (f->d->loc == t->loc) return f->d->tm ? RCC_xapplyargs(S, f->d, args + np, n - np) : f->d;
+    return NULL;
+}
+
+/* The same if ty is specialized: from what the class template itself says. */
+static RCC_Field *RCC_xplainparms(RCC_State *S, RCC_Type *ty, const RCC_Decl *t, RCC_Targ *args, int n, RCC_Decl **r) {
+    RCC_Tmpl *tm = t->tm->prim;
+    RCC_Type *u;
+    RCC_Field *p, *ps = NULL, **end = &ps;
+    if (!tm->plain) {
+        RCC_Tmpl *nt = RCC_alloc(S, &S->perm, sizeof *nt);
+        *nt = *tm;
+        nt->parts = NULL;
+        nt->isplain = 1;
+        nt->d = tm->plain = RCC_xnewdecl(S, tm->d->kind, tm->d->name, tm->d->ty);
+        nt->d->sc = tm->d->sc;
+        nt->d->loc = tm->d->loc;
+        nt->d->tm = nt;
+    }
+    u = RCC_xspecialize(S, tm->plain, args, tm->np, t->loc);
+    if (!RCC_xcomplete(S, u) || (*r = RCC_xguessctor(S, u, t, args, n)) == NULL) return NULL;
+    for (p = RCC_xparms(*r); p; p = p->next) {
+        RCC_Field *q = RCC_alloc(S, &S->perm, sizeof *q);
+        *q = *p;
+        q->next = NULL;
+        if (RCC_xnoref(p->ty)->uq == u) { q->ty = RCC_xqual(S, ty, RCC_xcv(RCC_xnoref(p->ty))); if (p->ty->ref) q->ty = RCC_xref(S, q->ty, p->ty->ref); }
+        *end = q;
+        end = &q->next;
+    }
+    return ps;
+}
+
 /* Such a guide with all arguments known: takes the types from the class. */
 static RCC_Decl *RCC_xguessed(RCC_State *S, RCC_Decl *t, RCC_Targ *args, int n) {
     int np;
     RCC_Type *ty;
-    RCC_Name *e;
-    RCC_Fl *f;
-    RCC_Decl *d, *r = NULL;
+    RCC_Field *parms;
+    RCC_Decl *d, *r;
     if (t->tm->guess == 3) {
         d = RCC_xinhguide(S, t->tm->prim, t->tm->pat, RCC_xapplyargs(S, t->tm->orig, args, n));
         if (!d) RCC_error(S, t->loc, "the arguments of '%s' do not follow from its base", t->name->name);
@@ -2273,10 +2524,11 @@ static RCC_Decl *RCC_xguessed(RCC_State *S, RCC_Decl *t, RCC_Targ *args, int n) 
     np = t->tm->prim->np;
     ty = RCC_xspecialize(S, t->tm->prim->d, args, np, t->loc);
     if (!RCC_xcomplete(S, ty)) RCC_error(S, t->loc, "'%s' is incomplete", RCC_xtystr(S, ty));
-    if (t->tm->guess == 2 || t->tm->guess == 4) { /* the parts of an aggregate, or nothing */
+    if (t->tm->guess == 2 || t->tm->guess >= 4) { /* the parts of an aggregate, or nothing, or a copy */
         RCC_Field *p, *g, *ps = NULL, **end = &ps;
         RCC_Cls *c = RCC_xclsof(ty);
         int i = 0;
+        if (t->tm->guess == 5) { ps = RCC_alloc(S, &S->perm, sizeof *ps); ps->bitw = -1; ps->ty = ty; }
         if (t->tm->guess == 2) for (p = ty->rec->fields; i < c->nbase || p; ) {
             RCC_Type *pt;
             if (i < c->nbase) pt = c->base[i++].ty;
@@ -2297,12 +2549,12 @@ static RCC_Decl *RCC_xguessed(RCC_State *S, RCC_Decl *t, RCC_Targ *args, int n) 
         d->ntargs = n;
         return d;
     }
-    e = RCC_xentry(S, RCC_xclsof(ty)->sc, S->x->y_ctor, 0);
-    for (f = e ? e->fn : NULL; f && !r; f = f->next) if (f->d->loc == t->loc) r = f->d->tm ? RCC_xapplyargs(S, f->d, args + np, n - np) : f->d;
+    r = RCC_xguessctor(S, ty, t, args, n);
+    parms = r ? RCC_xparms(r) : S->x->useplain ? RCC_xplainparms(S, ty, t, args, n, &r) : NULL;
     if (!r) RCC_error(S, t->loc, "constructor not found");
     if (!r->from && !RCC_xreqok(S, r)) RCC_error(S, t->loc, "the constraints of the constructor are not satisfied");
-    d = RCC_newdecl(S, RCC_D_FUNC, t->name, RCC_xfunc(S, ty, RCC_xparms(r), r->ty->variadic, 0, 0));
-    d->parms = RCC_xparms(r);
+    d = RCC_newdecl(S, RCC_D_FUNC, t->name, RCC_xfunc(S, ty, parms, r->ty->variadic, 0, 0));
+    d->parms = parms;
     d->sc = t->sc;
     d->loc = t->loc;
     d->from = t->tm;
@@ -2313,49 +2565,152 @@ static RCC_Decl *RCC_xguessed(RCC_State *S, RCC_Decl *t, RCC_Targ *args, int n) 
     return d;
 }
 
+/* Is the class t, or one of its bases, a specialization of tm? */
+static int RCC_xisspecof(RCC_State *S, const RCC_Tmpl *tm, RCC_Type *t) {
+    const RCC_Cls *c;
+    int i;
+    if (!RCC_xisclass(t)) return 0;
+    if (t->td->from == tm) return 1;
+    if (!RCC_xcomplete(S, t)) return 0;
+    c = RCC_xclsof(t);
+    for (i = 0; i < c->nbase; i++) if (RCC_xisspecof(S, tm, c->base[i].ty)) return 1;
+    return 0;
+}
+
+/* Is the class t of the form pat, which the alias al stands for? */
+static int RCC_xsamepat(RCC_State *S, const RCC_Tmpl *al, RCC_Type *pat, RCC_Type *t) {
+    RCC_Targ *v = RCC_alloc(S, &S->perm, (size_t)(al->np + 1) * sizeof *v);
+    int i;
+    for (i = 0; i < al->np; i++) v[i].exp = al->p[i].pack;
+    return RCC_xunify(S, pat, t, v, al->np);
+}
+
+/* An alias stands for pat, a specialization of the template of guide in->d: what
+   the parameters of the guide must be for that. Returns 0 if it cannot be. */
+static int RCC_xguidefor(RCC_State *S, RCC_CandIn *in, const RCC_Tmpl *al, RCC_Type *pat) {
+    const RCC_Tmpl *tm = in->d->tm;
+    const RCC_Type *r = in->d->ty->base;
+    const RCC_Targ *a = r->xk == RCC_XK_TID ? r->args : r->td->targs;
+    int na = r->xk == RCC_XK_TID ? r->nargs : r->td->ntargs, i;
+    RCC_Targ *v, *t;
+    in->pat = pat;
+    in->al = al;
+    if (!tm) return 1;
+    v = RCC_alloc(S, &S->perm, (size_t)(tm->np + 1) * sizeof *v);
+    t = RCC_alloc(S, &S->tmp, (size_t)(tm->np + 1) * sizeof *t);
+    for (i = 0; i < tm->np; i++) v[i].exp = tm->p[i].pack;
+    for (i = 0; i < na && i < pat->nargs; i++) {
+        memcpy(t, v, (size_t)tm->np * sizeof *t);
+        if (RCC_xunifyargs(S, &a[i], 1, &pat->args[i], 1, t, tm->np)) memcpy(v, t, (size_t)tm->np * sizeof *t);
+        else if (!RCC_xdeparg(&a[i]) && !RCC_xdeparg(&pat->args[i])) return 0;
+    }
+    for (i = 0; i < tm->np && !tm->p[i].pack; i++) {
+        if (v[i].k && !RCC_xdeparg(&v[i])) in->nex = i + 1;
+        else memset(&v[i], 0, sizeof *v);
+    }
+    in->ex = v;
+    return 1;
+}
+
+/* For an aggregate: a guide with one parameter for each of the values args,
+   which may name members, or be elements of an array without braces of its own. */
+static RCC_Decl *RCC_xaggdeduce(RCC_State *S, RCC_Tmpl *tm, RCC_Decl *g, const RCC_Node *a) {
+    RCC_Field *f = g->parms, *ps = NULL, **pe = &ps, *p;
+    RCC_Node *as = NULL, **ae = &as, *b;
+    int n = 0;
+    while (a) {
+        RCC_Type *t;
+        int64_t k = 1;
+        if (a->op == RCC_N_XDESIG) { for (f = g->parms; f && f->name != (RCC_Sym *)(void *)a->b; f = f->next) {} }
+        if (!f) return NULL;
+        t = f->ty;
+        if (f->pack) k = RCC_xcount(a);
+        else if (t->ref && t->base->kind == RCC_ARRAY && a->op != RCC_N_XBRACE && a->op != RCC_N_XDESIG) {
+            t = t->base;
+            if (a->ty->kind == RCC_ARRAY) t = RCC_xref(S, RCC_xqual(S, t, RCC_CONST), 1); /* "text" */
+            else if (t->args) return NULL;
+            else for (; t->kind == RCC_ARRAY; t = t->base) k *= t->len;
+        }
+        for (; k-- && a; a = a->next) {
+            if (!f->pack || !n || !ps || pe != &ps) {
+                p = RCC_alloc(S, &S->perm, sizeof *p);
+                p->bitw = -1;
+                p->ty = t;
+                p->pack = f->pack;
+                *pe = p;
+                if (!f->pack) pe = &p->next;
+            }
+            b = RCC_alloc(S, &S->tmp, sizeof *b);
+            *b = a->op == RCC_N_XDESIG ? *a->a : *a;
+            b->next = NULL;
+            *ae = b;
+            ae = &b->next;
+            n++;
+        }
+        f = f->next;
+    }
+    { RCC_Tmpl *nt = RCC_xaggguide(S, tm, g->ty->base, ps); nt->guess = 5; return RCC_xdeduce(S, nt->d, NULL, 0, as, n, NULL, NULL, 0); }
+}
+
+/* The best of the n guides in. The constructors of a class template that is
+   specialized for these arguments only count if nothing else fits, since
+   reading them there may fail for good. */
+static RCC_Decl *RCC_xbestguide(RCC_State *S, RCC_CandIn *in, int n, RCC_Node *args, int nargs, int fl, uint32_t loc, int *why) {
+    RCC_Decl *d = RCC_xbest(S, in, n, NULL, 0, args, nargs, fl, loc, why);
+    if (d || *why != 1 || S->x->useplain) return d;
+    S->x->useplain = 1;
+    d = RCC_xbest(S, in, n, NULL, 0, args, nargs, fl, loc, why);
+    S->x->useplain = 0;
+    return d;
+}
+
+/* The class that the template t means with the initializer args. list: it is written in braces. */
 static RCC_Type *RCC_xctad(RCC_State *S, RCC_Decl *t, RCC_Node *args, int list, int fl, uint32_t loc) {
-    RCC_Tmpl *tm = t->tm;
-    RCC_CandIn in[128];
+    RCC_Tmpl *tm = t->tm, *al = NULL;
+    RCC_CandIn in[128], i2[128];
+    RCC_Type *pat = NULL, *r;
     RCC_Fl *f;
-    RCC_Decl *d;
-    int n = 0, why = 1;
+    RCC_Decl *d = NULL;
+    int n = 0, m = 0, i, why = 1, self, gf = RCC_I_GUIDE | (list || fl & RCC_I_DIRECT ? 0 : RCC_I_NOEXPL);
     RCC_XSINCE(loc, 2017, "a class template without its arguments");
-    if (tm->kind == RCC_TM_ALIAS && S->std >= 2020) { /* deduce for the template behind it, and see whether that fits */
-        RCC_Targ *v = RCC_alloc(S, &S->perm, (size_t)(tm->np + 1) * sizeof *v), *w = RCC_alloc(S, &S->perm, (size_t)(tm->np + 1) * sizeof *w);
-        RCC_Type *p, *r;
+    if (tm->kind == RCC_TM_ALIAS && S->std >= 2020) { /* deduce for the template behind it */
+        RCC_Targ *v = RCC_alloc(S, &S->perm, (size_t)(tm->np + 1) * sizeof *v);
         RCC_Cx k;
-        int i;
         for (i = 0; i < tm->np; i++) v[i] = RCC_xownarg(S, &tm->p[i], i);
         RCC_xenter(S, &k, RCC_xtscope(S, tm, v, tm->sc), tm->tok);
         S->x->c.dep = 1;
-        p = RCC_xtypeid(S);
+        pat = RCC_xtypeid(S);
         RCC_xrestorecx(S, &k);
-        if (!(p->xk == RCC_XK_TID || RCC_xisclass(p)) || !p->td || !(p->xk == RCC_XK_TID || p->td->from)) RCC_error(S, loc, "'%s' needs template arguments", t->name->name);
-        r = RCC_xctad(S, p->xk == RCC_XK_TID ? p->td : p->td->from->d, args, list, fl, loc);
-        memset(v, 0, (size_t)tm->np * sizeof *v);
-        for (i = 0; i < tm->np; i++) v[i].exp = tm->p[i].pack;
-        if (!RCC_xunify(S, p, r, v, tm->np)) RCC_error(S, loc, "'%s' does not fit '%s'", RCC_xtystr(S, r), t->name->name);
-        for (i = 0; i < tm->np && v[i].k; i++) v[i].exp = 0;
-        if (!RCC_xcanon(S, tm, v, i, w, 0) || !RCC_xfits(S, tm, w, NULL)) RCC_error(S, loc, "'%s' does not fit '%s'", RCC_xtystr(S, r), t->name->name);
-        return r;
+        if (RCC_xisclass(pat) && !pat->dep && pat->td->from) return pat;
+        if (pat->xk != RCC_XK_TID || !pat->td || !pat->td->tm) RCC_error(S, loc, "'%s' needs template arguments", t->name->name);
+        al = tm;
+        tm = pat->td->tm;
     }
     if (tm->kind != RCC_TM_CLASS) RCC_error(S, loc, "'%s' needs template arguments", t->name->name);
-    for (f = tm->guides; f; f = f->next) if (n < 128) { in[n].d = f->d; in[n++].obj = NULL; }
-    if (args && !args->next && args->op != RCC_N_XBRACE && args->op != RCC_N_XOVL && RCC_xisclass(args->ty) && args->ty->td->from == tm) return args->ty->uq; /* a copy */
-    RCC_xattachcls(S, tm);
+    self = args && !args->next && args->op != RCC_N_XBRACE && args->op != RCC_N_XOVL && RCC_xisspecof(S, tm, args->ty);
+    if (self && !tm->guides && !pat && args->ty->td->from == tm) return args->ty->uq; /* a copy */
+    memset(in, 0, sizeof in);
+    for (f = tm->guides; f; f = f->next) if (n < 128) in[n++].d = f->d;
+    RCC_xattachtm(S, tm);
     if (!tm->guess && tm->body) RCC_xguess(S, tm);
-    for (f = tm->ctorg; f; f = f->next) if (n < 128) { in[n].d = f->d; in[n++].obj = NULL; }
+    if (tm->copyg && n < 128) in[n++].d = tm->copyg;
+    for (f = tm->ctorg; f; f = f->next) if (n < 128) in[n++].d = f->d;
     if (tm->inh) n = RCC_xinhguides(S, tm, in, n);
-    d = NULL;
-    if (list && args) { /* first as one std::initializer_list */
+    if (pat) { for (i = 0; i < n; i++) if (RCC_xguidefor(S, &in[i], al, pat)) in[m++] = in[i]; n = m; }
+    if (list && args && !self) { /* first as one std::initializer_list */
         RCC_Node *b = RCC_node(S, RCC_N_XBRACE, S->x->t_brace, NULL, args);
-        RCC_CandIn i2[128];
-        int m = 0, i;
-        for (i = 0; i < n; i++) { RCC_Field *p = RCC_xparms(in[i].d); if (p && RCC_xilist(S, RCC_xnoref(p->ty)->uq)) i2[m++] = in[i]; }
-        if (m) d = RCC_xbest(S, i2, m, NULL, 0, b, 1, 0, loc, &why);
+        for (i = m = 0; i < n; i++) { RCC_Field *p = RCC_xparms(in[i].d); if (p && RCC_xilist(S, RCC_xnoref(p->ty)->uq)) i2[m++] = in[i]; }
+        if (m) d = RCC_xbestguide(S, i2, m, b, 1, gf, loc, &why);
     }
-    if (!d) d = RCC_xbest(S, in, n, NULL, 0, args, RCC_xcount(args), 0, loc, &why);
+    if (!d) d = RCC_xbestguide(S, in, n, args, RCC_xcount(args), gf, loc, &why);
+    if (!d && list && why == 1 && !pat && S->std >= 2020) for (f = tm->ctorg; f && !d; f = f->next) if (f->d->tm->guess == 2) d = RCC_xaggdeduce(S, tm, f->d, args);
     if (!d) RCC_xnomatch(S, why, t->name->name, in, n, args, loc);
-    (void)fl;
-    return d->ty->base->uq;
+    r = d->ty->base->uq;
+    if (al) { /* the constraints of the alias */
+        RCC_Targ *v = RCC_alloc(S, &S->perm, (size_t)(al->np + 1) * sizeof *v), *w = RCC_alloc(S, &S->perm, (size_t)(al->np + 1) * sizeof *w);
+        for (i = 0; i < al->np; i++) v[i].exp = al->p[i].pack;
+        if (RCC_xunify(S, pat, r, v, al->np)) for (i = 0; i < al->np && v[i].k; i++) v[i].exp = 0; else i = 0;
+        if (!RCC_xcanon(S, al, v, i, w, 0) || !RCC_xfits(S, al, w, NULL)) RCC_error(S, loc, "'%s' does not fit '%s'", RCC_xtystr(S, r), t->name->name);
+    }
+    return r;
 }

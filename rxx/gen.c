@@ -249,16 +249,22 @@ static int RCC_xfullexpr(RCC_State *S, RCC_Node *n) {
     return v;
 }
 
-/* Marks the temporaries that a reference bound to n keeps alive. */
-static void RCC_xextend(RCC_Node *n) {
+/* Marks the temporaries that stay alive with what n initializes. ref: that is a
+   reference; otherwise it may contain some. */
+static void RCC_xextend(RCC_Node *n, int ref) {
     RCC_Node *e;
     for (; n; n = n->a) {
-        if (n->op == RCC_N_XTEMP) { n->paren = 2; if (n->a->op == RCC_N_XAGG) RCC_xextend(n->a); return; }
-        if (n->op == RCC_N_XAGG) { for (e = n->b; e; e = e->next) RCC_xextend(e->a); return; }
-        if (n->op == RCC_N_XLET) RCC_xextend(n->a);
-        if (n->op == RCC_N_COMMA || n->op == RCC_N_XLET) { RCC_xextend(n->b); return; }
-        if (n->op == RCC_N_COND) { RCC_xextend(n->b); n = n->c; if (!n) return; if (n->op == RCC_N_XTEMP) { n->paren = 2; return; } }
-        if (n->op != RCC_N_ADDR && n->op != RCC_N_DEREF && n->op != RCC_N_CAST && n->op != RCC_N_MEMBER && n->op != RCC_ADD) return;
+        if (n->op == RCC_N_XTEMP) { if (ref) n->paren = 2; if (n->a->op == RCC_N_XAGG) RCC_xextend(n->a, 0); return; }
+        if (n->op == RCC_N_XAGG) { for (e = n->b; e; e = e->next) RCC_xextend(e->a, e->ty->ref != 0 || n->paren == 5); return; }
+        if (n->op == RCC_N_XLET) RCC_xextend(n->a, ref);
+        if (n->op == RCC_N_COMMA || n->op == RCC_N_XLET) { RCC_xextend(n->b, ref); return; }
+        if (n->op == RCC_N_COND) { RCC_xextend(n->b, ref); RCC_xextend(n->c, ref); return; }
+        if (!ref && n->op != RCC_N_XARM) return;
+        if (n->op == RCC_N_DEREF) { /* a pointer that was stored in a temporary does not keep it */
+            for (e = n->a; e && (e->op == RCC_N_CAST || e->op == RCC_ADD); e = e->a) {}
+            if (e && e->op == RCC_N_MEMBER && e->ty->kind == RCC_PTR) return;
+        }
+        if (n->op != RCC_N_ADDR && n->op != RCC_N_XARM && n->op != RCC_N_DEREF && n->op != RCC_N_CAST && n->op != RCC_N_MEMBER && n->op != RCC_ADD) return;
     }
 }
 

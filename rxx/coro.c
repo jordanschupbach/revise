@@ -43,7 +43,8 @@ static int RCC_xiscoro(RCC_State *S, const RCC_Decl *d) {
         switch (p->k) {
         case RCC_K_co_await: case RCC_K_co_yield: case RCC_K_co_return: return 1;
         case '[': /* a lambda expression is a function of its own */
-            if (p[1].k == '[' || p[-1].k == RCC_T_ID || p[-1].k == ')' || p[-1].k == ']' || p[-1].k == RCC_K_operator || p[-1].k == RCC_K_auto) break;
+            if (p[1].k == '[') { p += p->len; break; } /* an attribute */
+            if (p[-1].k == RCC_T_ID || p[-1].k == ')' || p[-1].k == ']' || p[-1].k == RCC_K_operator || p[-1].k == RCC_K_auto) break;
             if ((p[-1].k == '&' || p[-1].k == RCC_T_LAND) && (p[-2].k == RCC_K_auto || p[-2].k == RCC_K_const)) break; /* a structured binding */
             for (p += p->len; p < e && p->k != '{' && p->k != ';'; p++) if (p->k == '(') p += p->len;
             if (p->k == '{') p += p->len;
@@ -545,7 +546,7 @@ static void RCC_xramp(RCC_State *S, RCC_Decl *d, struct RCC_Co *co) {
             if (!RCC_xlookin(S, S->x->std, RCC_intern(S, "nothrow"), &k) || !k.d) RCC_error(S, loc, "std::nothrow is not declared; it needs #include <new>");
             n->next = RCC_xuse(S, k.d, loc);
         }
-        nw = RCC_xfindnew(S, S->x->y_new, co->pty, 1, n, loc);
+        { int al = 0; nw = RCC_xfindnew(S, S->x->y_new, co->pty, 1, n, &al, loc); }
     }
     v = RCC_gen(S, RCC_xcallfn(S, nw, NULL, n, loc, 0));
     RCC_store(S, RCC_I64, RCC_slotaddr(S, fs), 0, v, 0);

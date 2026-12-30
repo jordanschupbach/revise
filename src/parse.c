@@ -321,7 +321,7 @@ static RCC_Node *RCC_arith(RCC_State *S, int op, RCC_Type *t, RCC_Node *a, RCC_N
         int ty = RCC_irty(S, t);
         int64_t x = ty == RCC_I32 ? (int32_t)a->u.i : a->u.i, y = ty == RCC_I32 ? (int32_t)b->u.i : b->u.i;
         int64_t v = RCC_fold(op, ty, x, y, &ok);
-        if (ok) { RCC_Node *r = RCC_num(S, rt, cmp ? v : RCC_wrap(S, t, v)); r->loc = a->loc; return r; }
+        if (ok && !RCC_EXT_NOFOLD(S, op, t, x, y)) { RCC_Node *r = RCC_num(S, rt, cmp ? v : RCC_wrap(S, t, v)); r->loc = a->loc; return r; }
     }
     if (a->op == RCC_N_FCONST && b->op == RCC_N_FCONST) {
         long double x = *a->u.f, y = *b->u.f;

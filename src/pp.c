@@ -82,18 +82,31 @@ static void RCC_lex_init(RCC_State *S) {
     S->nextbase = 1;
 }
 
+/* The length of a backslash and the end of the line behind it, or 0. Blanks may be between them. */
+static int RCC_splicelen(const char *r) {
+    const char *p = r + 1;
+    if (*r != '\\') return 0;
+    while (*p == ' ' || *p == '\t') p++;
+    return *p == '\n' ? (int)(p - r) + 1 : *p == '\r' && p[1] == '\n' ? (int)(p - r) + 2 : 0;
+}
+
 /* Joins lines that end in a backslash. Newlines are moved to the end of the
    joined line, so that line numbers and the file size stay the same. */
 static void RCC_splice(char *s) {
     char *r = strchr(s, '\\'), *w;
-    int pend = 0;
-    for (; r; r = strchr(r + 1, '\\'))
-        if (r[1] == '\n' || (r[1] == '\r' && r[2] == '\n')) break;
+    int pend = 0, n;
+    while (r && !RCC_splicelen(r)) r = strchr(r + 1, '\\');
     if (!r) return;
     for (w = r; *r;) {
-        if (*r == '\\' && (r[1] == '\n' || (r[1] == '\r' && r[2] == '\n'))) {
-            r += r[1] == '\n' ? 2 : 3;
+        if (*r == '\\' && (n = RCC_splicelen(r)) != 0) {
+            r += n;
             pend++;
+        } else if (!pend) { /* up to the next backslash */
+            char *e = strchr(r + 1, '\\');
+            size_t k = e ? (size_t)(e - r) : strlen(r);
+            memmove(w, r, k);
+            w += k;
+            r += k;
         } else if (*r == '\n') {
             for (; pend; pend--) *w++ = '\n';
             *w++ = *r++;
@@ -753,7 +766,7 @@ static int RCC_if_operator(RCC_State *S, RCC_Tok *t) {
         paren = x.k == '(';
         if (paren) RCC_rawtok(S, &x);
         if (x.k != RCC_T_ID) RCC_error(S, t->loc, "expected a name after 'defined'");
-        v = x.u.id->macro || x.u.id == S->id_has_include || x.u.id == S->id_has_next || x.u.id == S->id_has_attr || ((x.u.id == S->id_has_cattr || x.u.id == S->id_has_embed) && !RCC_CXX(S)) || x.u.id == S->id_has_builtin;
+        v = x.u.id->macro || x.u.id == S->id_has_include || x.u.id == S->id_has_next || x.u.id == S->id_has_attr || x.u.id == S->id_has_embed || x.u.id == S->id_has_cattr || x.u.id == S->id_has_builtin;
         if (paren) RCC_rawtok(S, &x);
     } else if (y == S->id_has_include || y == S->id_has_next) {
         const char *name;
@@ -762,13 +775,13 @@ static int RCC_if_operator(RCC_State *S, RCC_Tok *t) {
         n = RCC_header_name(S, &name, &q);
         v = RCC_include(S, t->loc, name, n, q, y == S->id_has_next, 1);
         RCC_rawtok(S, &x);
-    } else if (y == S->id_has_embed && !RCC_CXX(S)) {
+    } else if (y == S->id_has_embed) {
         RCC_rawtok(S, &x);
         v = RCC_embed(S, t->loc, &x, 1);
-    } else if (y == S->id_has_attr || y == S->id_has_builtin || (y == S->id_has_cattr && !RCC_CXX(S))) {
+    } else if (y == S->id_has_attr || y == S->id_has_builtin || y == S->id_has_cattr) {
         RCC_rawtok(S, &x);
         RCC_rawtok(S, &x);
-        if (y == S->id_has_cattr && x.k == RCC_T_ID) {
+        if (y == S->id_has_cattr && x.k == RCC_T_ID && !RCC_EXT_HASATTR(S, x.u.id, v)) {
             static const char *const at[] = {"deprecated\000201904L", "fallthrough\000201904L", "maybe_unused\000201904L", "nodiscard\000202003L", "noreturn\000202202L", "_Noreturn\000202202L", "unsequenced\000202207L", "reproducible\000202207L"};
             const char *s = x.u.id->name;
             size_t j, k = strlen(s);
@@ -1172,8 +1185,9 @@ static RCC_File *RCC_findfile(RCC_State *S, uint32_t loc, const char *name, int 
             continue;
         }
         if (RCC_EXT_SKIPDIR(S, i)) continue;
-        if (!*d) { /* placeholder for the built-in headers */
-            src = RCC_builtin_header(name, len);
+        src = RCC_EXT_HEADER(S, i, name, len);
+        if (!*d || src) { /* placeholder for the built-in headers */
+            if (!src) src = RCC_builtin_header(name, len);
             if (!src) continue;
             snprintf(path, sizeof path, "<rcc>/%.*s", len, name);
             {
@@ -1356,7 +1370,7 @@ static void RCC_directive(RCC_State *S) {
         goto out;
     }
     if (!strcmp(d, "embed")) {
-        RCC_since(S, loc, 2023, 9999, 1, "#embed");
+        RCC_since(S, loc, 2023, 2026, 1, "#embed");
         RCC_embed(S, loc, &t, 0);
         incl = 1;
         goto out;
@@ -1372,7 +1386,7 @@ static void RCC_directive(RCC_State *S) {
             RCC_lex(S, &t);
             if (t.k != RCC_T_ID) RCC_error(S, loc, "expected a macro name");
             v = (t.u.id->macro != NULL) == (d[2] == 'd');
-            if (t.u.id == S->id_has_include || t.u.id == S->id_has_next || t.u.id == S->id_has_attr || ((t.u.id == S->id_has_cattr || t.u.id == S->id_has_embed) && !RCC_CXX(S)) || t.u.id == S->id_has_builtin) v = d[2] == 'd';
+            if (t.u.id == S->id_has_include || t.u.id == S->id_has_next || t.u.id == S->id_has_attr || t.u.id == S->id_has_embed || t.u.id == S->id_has_cattr || t.u.id == S->id_has_builtin) v = d[2] == 'd';
             if (d[2] == 'n' && !guard0) { in->gs = 1; in->guard = t.u.id; }
         } else {
             v = RCC_eval_if(S);
@@ -1558,7 +1572,9 @@ static const char RCC_predef[] =
     "#define __ORDER_LITTLE_ENDIAN__ 1234\n#define __ORDER_BIG_ENDIAN__ 4321\n"
     "#define __BYTE_ORDER__ 1234\n#define __FLOAT_WORD_ORDER__ 1234\n#define __LITTLE_ENDIAN__ 1\n"
     "#define __INT8_TYPE__ signed char\n#define __INT16_TYPE__ short\n#define __INT32_TYPE__ int\n"
-    "#define __UINT8_TYPE__ unsigned char\n#define __UINT16_TYPE__ unsigned short\n#define __UINT32_TYPE__ unsigned int\n#define __UINT_LEAST16_TYPE__ unsigned short\n#define __UINT_LEAST32_TYPE__ unsigned int\n"
+    "#define __UINT8_TYPE__ unsigned char\n#define __UINT16_TYPE__ unsigned short\n#define __UINT32_TYPE__ unsigned int\n"
+    "#define __INT_LEAST8_TYPE__ signed char\n#define __INT_LEAST16_TYPE__ short\n#define __INT_LEAST32_TYPE__ int\n"
+    "#define __UINT_LEAST8_TYPE__ unsigned char\n#define __UINT_LEAST16_TYPE__ unsigned short\n#define __UINT_LEAST32_TYPE__ unsigned int\n"
     "#define __CHAR16_TYPE__ unsigned short\n#define __CHAR32_TYPE__ unsigned int\n"
     "#define __FLT_RADIX__ 2\n#define __FLT_EVAL_METHOD__ 0\n#define __DECIMAL_DIG__ __LDBL_DECIMAL_DIG__\n"
     "#define __FLT_MANT_DIG__ 24\n#define __FLT_DIG__ 6\n#define __FLT_DECIMAL_DIG__ 9\n#define __FLT_EPSILON__ 1.19209290e-7F\n"
@@ -1598,6 +1614,7 @@ static const char *const RCC_headers[][2] = {
      "#ifndef _SIZE_T_DEFINED\n#define _SIZE_T_DEFINED\ntypedef __SIZE_TYPE__ size_t;\n#endif\n"
      "#ifndef _PTRDIFF_T_DEFINED\n#define _PTRDIFF_T_DEFINED\ntypedef __PTRDIFF_TYPE__ ptrdiff_t;\n#endif\n"
      "#if __STDC_VERSION__ >= 202311L && !defined __cplusplus && defined _RCC_STDDEF_H\n#define __STDC_VERSION_STDDEF_H__ 202311L\ntypedef typeof(nullptr) nullptr_t;\n#define unreachable() __builtin_unreachable()\n#endif\n"
+     "#if __cplusplus >= 201103L && defined _RCC_STDDEF_H\ntypedef decltype(nullptr) nullptr_t;\n#endif\n"
      "#ifndef _WCHAR_T_DEFINED\n#define _WCHAR_T_DEFINED\n#ifndef __cplusplus\ntypedef __WCHAR_TYPE__ wchar_t;\n#endif\n#endif\n"
      "#undef NULL\n#ifdef __cplusplus\n#define NULL __null\n#else\n#define NULL ((void *)0)\n#endif\n#endif\n"
      "#if defined __need_wint_t || defined _WIN32\n#ifndef _WINT_T\n#define _WINT_T\ntypedef __WINT_TYPE__ wint_t;\n#ifdef _WIN32\ntypedef unsigned short wctype_t;\n#endif\n#endif\n#endif\n"
@@ -1608,6 +1625,7 @@ static const char *const RCC_headers[][2] = {
      "#ifndef _VA_LIST_DEFINED\n#define _VA_LIST_DEFINED\ntypedef __builtin_va_list va_list;\n#endif\n"
      "#define va_start(a, ...) __builtin_va_start(a, 0)\n#define va_end(a) __builtin_va_end(a)\n"
      "#define va_arg(a, t) __builtin_va_arg(a, t)\n#define va_copy(d, s) __builtin_va_copy(d, s)\n#define __va_copy(d, s) __builtin_va_copy(d, s)\n"
+     "#if __cplusplus > 202302L\n#define __STDC_VERSION_STDARG_H__ 202311L\n#endif\n"
      "#endif\n#endif\n#undef __need___va_list\n"},
     {"stdckdint.h",
      "#pragma once\n#define __STDC_VERSION_STDCKDINT_H__ 202311L\n#define ckd_add(r, a, b) ((_Bool)__builtin_add_overflow(a, b, r))\n"
@@ -1724,7 +1742,7 @@ static void RCC_target_defs(RCC_State *S, RCC_Buf *b) {
     RCC_puts(S, b, RCC_predef);
     if (!RCC_CXX(S)) for (i = 0; i < 5; i++) if (S->std == vs[i].year) { RCC_puts(S, b, "#define __STDC_VERSION__ "); RCC_puts(S, b, vs[i].def); RCC_puts(S, b, "L\n"); }
     if (!RCC_CXX(S)) RCC_puts(S, b, S->std < 1999 ? "#define __GNUC_GNU_INLINE__ 1\n" : "#define __GNUC_STDC_INLINE__ 1\n");
-    if (!RCC_CXX(S) && S->std >= 2023) RCC_puts(S, b, "#define __STDC_EMBED_NOT_FOUND__ 0\n#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
+    if (S->std >= (RCC_CXX(S) ? 2026 : 2023)) RCC_puts(S, b, "#define __STDC_EMBED_NOT_FOUND__ 0\n#define __STDC_EMBED_FOUND__ 1\n#define __STDC_EMBED_EMPTY__ 2\n");
     if (!S->gnu) RCC_puts(S, b, "#define __STRICT_ANSI__ 1\n");
     RCC_puts(S, b, oses[S->os]);
     if (S->gnu && S->os == RCC_LINUX) RCC_puts(S, b, "#define linux 1\n#define unix 1\n");

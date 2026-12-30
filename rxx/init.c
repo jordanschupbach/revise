@@ -13,7 +13,7 @@ static int RCC_xtrivcopy(const RCC_Decl *d) {
 static RCC_Node *RCC_xmkctor(RCC_State *S, RCC_Type *t, RCC_Decl *d, RCC_Node *args, uint32_t loc) {
     RCC_Node *n, *a, *next, **pa;
     RCC_Field *p;
-    if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
+    if (d->del) RCC_xdeleted(S, d, loc);
     if (d->sc->cls) RCC_xaccess(S, d->sc->cls, d, NULL, loc);
     if (args && !args->next && RCC_xtrivcopy(d)) {
         a = RCC_xconvert(S, args, RCC_xparms(d)->ty, 0, "copy");
@@ -81,7 +81,7 @@ static RCC_Node *RCC_xvalueinit(RCC_State *S, RCC_Type *t, uint32_t loc) {
         if (!RCC_xcomplete(S, t)) RCC_error(S, loc, "'%s' is incomplete", RCC_xtystr(S, t));
         d = RCC_xpickctor(S, t, NULL, RCC_I_DIRECT, loc);
         if (d->ck == 9 && (d->implicit || d->dflt) && !c->ntdef) { /* trivial */
-            if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
+            if (d->del) RCC_xdeleted(S, d, loc);
             return RCC_node(S, RCC_N_XZERO, t, NULL, NULL);
         }
         n = RCC_xmkctor(S, t, d, NULL, loc);
@@ -247,10 +247,12 @@ static void RCC_xaggelem(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, RCC
 /* What an element without an initializer gets; plain ones are cleared together. */
 static void RCC_xaggrest(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, uint32_t loc) {
     RCC_Node *v;
+    RCC_Type *el = t;
     int64_t i;
     if (t->ref) RCC_error(S, loc, "a reference member has no initializer");
+    while (el->kind == RCC_ARRAY) el = el->base;
     if (RCC_xisclass(t)) v = RCC_xbraceinit(S, t, RCC_node(S, RCC_N_XBRACE, S->x->t_brace, NULL, NULL), RCC_I_LIST, loc);
-    else if (t->kind == RCC_ARRAY && t->len < 1000 && RCC_xisclass(t->base) && RCC_xcomplete(S, t->base) && RCC_xclsof(t->base)->ctors && !RCC_xfindck(S, RCC_xclsof(t->base), 0, 9)) { /* from {}, one by one */
+    else if (t->kind == RCC_ARRAY && t->len < 1000 && RCC_xisclass(el) && RCC_xcomplete(S, el) && (RCC_xclsof(el)->ctors ? !RCC_xfindck(S, RCC_xclsof(el), 0, 9) : RCC_xclsof(el)->isagg && RCC_xdeldefault(S, RCC_xclsof(el)))) { /* from {}, one by one */
         for (i = 0; i < t->len; i++) RCC_xaggrest(S, g, t->base, off + i * RCC_sizeof(S, t->base), loc);
         return;
     } else v = RCC_xvalueinit(S, t, loc);
@@ -261,7 +263,7 @@ static void RCC_xaggrest(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, uin
 static void RCC_xaggr(RCC_State *S, RCC_Agg *g, RCC_Type *t, int64_t off, RCC_Node **cur, uint32_t loc) {
     int64_t i;
     if (t->kind == RCC_ARRAY) {
-        int64_t sz = RCC_sizeof(S, t->base);
+        int64_t sz = RCC_xsizeofty(S, t->base, loc);
         for (i = 0; i < t->len && *cur; i++) RCC_xaggelem(S, g, t->base, off + i * sz, NULL, cur, loc);
         if (i < t->len) RCC_xaggrest(S, g, RCC_xarray(S, t->base, t->len - i, NULL), off + i * sz, loc);
         return;
@@ -359,6 +361,7 @@ static RCC_Node *RCC_xbraceinit(RCC_State *S, RCC_Type *t, RCC_Node *b, int fl, 
             RCC_Field *fd = t->rec->fields;
             memset(&g, 0, sizeof g);
             g.tail = &l->b;
+            l->paren = 5; /* keeps the array alive, see RCC_xextend */
             if (k) {
                 a = RCC_xtemp(S, RCC_xbraceinit(S, at, b, fl, loc));
                 a = RCC_xaddr(S, a, fd->ty);
@@ -370,7 +373,6 @@ static RCC_Node *RCC_xbraceinit(RCC_State *S, RCC_Type *t, RCC_Node *b, int fl, 
         if (!k) {
             for (f = RCC_xctors(S, t); f; f = f->next) { int mn, mx; RCC_xarity(f->d, &mn, &mx); if (!mn && !(f->d->tm)) return RCC_xconstruct(S, t, NULL, fl, loc); }
         }
-        if (k == 1 && b->b->op != RCC_N_XBRACE && b->b->ty->uq == t && !RCC_xvc(b->b)) return b->b;
         for (f = RCC_xctors(S, t); f; f = f->next) { /* does a constructor for a list fit? */
             RCC_CandIn in[64];
             RCC_Fl *h;
@@ -386,7 +388,8 @@ static RCC_Node *RCC_xbraceinit(RCC_State *S, RCC_Type *t, RCC_Node *b, int fl, 
             if (d) return RCC_xmkctor(S, t, d, b, loc);
             break;
         }
-        for (e = b->b; e; e = e->next) {} /* narrowing is only checked for scalars given to scalars */
+        if (k == 1 && b->b->op != RCC_N_XBRACE && b->b->ty->uq == t && !RCC_xvc(b->b)) return b->b;
+        /* narrowing is only checked for scalars given to scalars */
         {
             RCC_Decl *d = RCC_xpickctor(S, t, b->b, fl | RCC_I_LIST, loc);
             RCC_Field *p = RCC_xparms(d);
@@ -416,7 +419,7 @@ static RCC_Node *RCC_xdefaultinit(RCC_State *S, RCC_Type *t, uint32_t loc) {
     if (RCC_xclsof(t)->abstract) RCC_error(S, loc, "'%s' is an abstract class", RCC_xtystr(S, t));
     {
         RCC_Decl *d = RCC_xpickctor(S, t, NULL, RCC_I_DIRECT, loc);
-        if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
+        if (d->del) RCC_xdeleted(S, d, loc);
         if (d->ck == 9 && (d->implicit || d->dflt) && !RCC_xclsof(t)->ntdef) return NULL;
         return RCC_xmkctor(S, t, d, NULL, loc);
     }

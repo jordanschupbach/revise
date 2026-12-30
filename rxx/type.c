@@ -253,6 +253,7 @@ static int RCC_xcat(const RCC_Type *t) {
     if (t->ref) return RCC_C_REF;
     if (t->xk == RCC_XK_MEMPTR) return RCC_C_MEMPTR;
     if (t->xk == RCC_XK_NULLPTR) return RCC_C_NULL;
+    if (t->xk == RCC_XK_INFO) return RCC_C_INFO;
     if (t->isenum) return RCC_C_ENUM;
     if (t->xk >= RCC_XK_AUTO) return RCC_C_OTHER;
     if (t->kind == RCC_VOID) return RCC_C_VOID;
@@ -267,7 +268,7 @@ static int RCC_xcat(const RCC_Type *t) {
 static int RCC_xisclass(const RCC_Type *t) { return (t->kind == RCC_STRUCT || t->kind == RCC_UNION) && !t->xk && t->rec->cls; }
 static int RCC_xisarith(const RCC_Type *t) { int c = RCC_xcat(t); return c == RCC_C_INT || c == RCC_C_FLOAT; }
 static int RCC_xisint(const RCC_Type *t) { return RCC_xcat(t) == RCC_C_INT; }
-static int RCC_xisptr(const RCC_Type *t) { return t->kind == RCC_PTR && !t->ref && t->xk != RCC_XK_NULLPTR; }
+static int RCC_xisptr(const RCC_Type *t) { return t->kind == RCC_PTR && !t->ref && t->xk != RCC_XK_NULLPTR && t->xk != RCC_XK_INFO; }
 static int RCC_xispmf(const RCC_Type *t) { return t->xk == RCC_XK_MEMPTR && t->base->kind == RCC_FUNC; }
 static RCC_Cls *RCC_xclsof(const RCC_Type *t) { return RCC_xisclass(t) ? t->rec->cls : NULL; }
 
@@ -334,7 +335,7 @@ static void RCC_xtyname(RCC_State *S, RCC_Buf *b, const RCC_Type *t) {
     if (t->quals & RCC_VOLATILE && t->kind != RCC_PTR) RCC_puts(S, b, "volatile ");
     if (t->xk == RCC_XK_MEMPTR) { RCC_xtyname(S, b, t->base); RCC_puts(S, b, " "); RCC_xtyname(S, b, t->cls); RCC_puts(S, b, "::*"); return; }
     if (t->xk && t->kind != RCC_DEPENDENT) {
-        static const char *const xn[] = {"", "wchar_t", "char16_t", "char32_t", "char8_t", "__float128", "std::nullptr_t"};
+        static const char *const xn[] = {"", "wchar_t", "char16_t", "char32_t", "char8_t", "__float128", "std::meta::info", "std::nullptr_t"};
         RCC_puts(S, b, xn[t->xk]);
     } else if (t->td && (t->isenum || RCC_isrec(t)) && t->kind != RCC_DEPENDENT) {
         RCC_xdeclname(S, b, t->td);

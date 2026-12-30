@@ -3,6 +3,11 @@
 
 typedef struct RCC_Friend { struct RCC_Friend *next; const RCC_Scp *sc; const RCC_Sym *y; const RCC_Cls *k; } RCC_Friend; /* everything called y in sc, or in any scope if that is NULL; or the class k */
 
+static void RCC_xdeleted(RCC_State *S, const RCC_Decl *d, uint32_t loc) {
+    if (d->from && d->from->d && !d->section) d = d->from->d;
+    RCC_error(S, loc, "use of deleted function '%s'%s%s", RCC_xdeclstr(S, d), d->section ? ": " : "", d->section ? d->section : "");
+}
+
 static void RCC_xaddfriend(RCC_State *S, RCC_Cls *c, const RCC_Scp *sc, const RCC_Sym *y, const RCC_Cls *k) {
     RCC_Friend *f = RCC_alloc(S, &S->perm, sizeof *f);
     f->sc = sc;
@@ -110,7 +115,7 @@ static void RCC_xaccbase(RCC_State *S, const RCC_Type *d, const RCC_Type *b, uin
 /* An object whose destructor is d comes into being. */
 static void RCC_xusedtor(RCC_State *S, const RCC_Decl *d, uint32_t loc) {
     if (!d || !d->sc->cls) return;
-    if (d->del) RCC_error(S, loc, "use of deleted function '%s'", RCC_xdeclstr(S, d));
+    if (d->del) RCC_xdeleted(S, d, loc);
     RCC_xaccess(S, d->sc->cls, d, NULL, loc);
 }
 
@@ -122,6 +127,7 @@ static void RCC_xaccerr(RCC_State *S, const RCC_Cls *c, const RCC_Decl *d, uint3
 /* Complains unless d, looked up in c, may be used here. obj: the type of the object, if there is one. */
 static void RCC_xaccess(RCC_State *S, RCC_Cls *c, const RCC_Decl *d, RCC_Type *obj, uint32_t loc) {
     struct RCC_XState *x = S->x;
+    if (c && d->inherit) { while (d->inherit) d = d->inherit; c = d->sc->cls; obj = NULL; } /* as the constructor it stands for */
     if (!c || (!(d->from && d->kind == RCC_D_FUNC && d->from->d ? d->from->d->acc : d->acc) && !c->nonpub)) return;
     if (x->c.infn && (x->c.infn->dflt || x->c.infn->implicit == 1)) obj = NULL; /* works on the bases themselves */
     if (x->c.dep || x->c.noacc || c->lambda || (RCC_insys(S, loc) && !x->soft) || RCC_xaccok(S, c, d, obj)) return;

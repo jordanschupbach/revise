@@ -9,7 +9,7 @@ ulimit -c 0; cc=$1 lang=$2 dir=$3/std-$2; shift 3
 mkdir -p "$dir"; list=$PWD/tests/std/$lang.txt; dir=$(cd "$dir" && pwd)
 case ${cc%% *} in /*) ;; */*) cc=$PWD/$cc ;; esac
 cd "$dir" || exit 1
-if [ $lang = c ]; then vs="89 95 99 11 17 23" ext=c; else vs="98 11 14 17 20 23" ext=cpp; fi
+if [ $lang = c ]; then vs="89 95 99 11 17 23" ext=c; else vs="98 11 14 17 20 23 26" ext=cpp; fi
 year() { case $1 in 8? | 9?) echo "19$1" ;; -) echo 9999 ;; *) echo "20$1" ;; esac; }
 one() { # compiler, file, flag, wanted: 1 or 0, name
     if $1 "$3" -c "$2" -o "$2.${3#-std=}.o" > "$2.${3#-std=}.log" 2>&1; then r=1; else r=0; fi

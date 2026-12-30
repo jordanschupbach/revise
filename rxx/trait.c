@@ -13,16 +13,16 @@ static int RCC_xispoly(const RCC_Cls *c) { /* any virtual function? */
 
 enum {
     RCC_TR_NONE, RCC_TR_SAME, RCC_TR_BASEOF, RCC_TR_VBASEOF, RCC_TR_ENUM, RCC_TR_CLASS, RCC_TR_UNION, RCC_TR_FINAL, RCC_TR_EMPTY, RCC_TR_POD, RCC_TR_TRIVIAL,
-    RCC_TR_TCOPYABLE, RCC_TR_STDLAY, RCC_TR_LITERAL, RCC_TR_AGG, RCC_TR_ABSTRACT, RCC_TR_POLY, RCC_TR_VDTOR, RCC_TR_CTIBLE, RCC_TR_NCTIBLE, RCC_TR_TCTIBLE,
+    RCC_TR_TCOPYABLE, RCC_TR_STDLAY, RCC_TR_LITERAL, RCC_TR_STRUCTURAL, RCC_TR_LIFETIME, RCC_TR_AGG, RCC_TR_ABSTRACT, RCC_TR_POLY, RCC_TR_VDTOR, RCC_TR_CTIBLE, RCC_TR_NCTIBLE, RCC_TR_TCTIBLE,
     RCC_TR_ASSIGN, RCC_TR_NASSIGN, RCC_TR_TASSIGN, RCC_TR_CONV, RCC_TR_NCONV, RCC_TR_DTIBLE, RCC_TR_NDTIBLE, RCC_TR_TDTIBLE, RCC_TR_FUNCTION, RCC_TR_REF, RCC_TR_LREF, RCC_TR_RREF,
     RCC_TR_ARRAY, RCC_TR_BARRAY, RCC_TR_UARRAY, RCC_TR_PTR, RCC_TR_CONST, RCC_TR_VOLATILE, RCC_TR_OBJECT, RCC_TR_SCALAR, RCC_TR_MEMPTR, RCC_TR_MEMOBJ, RCC_TR_MEMFN,
-    RCC_TR_RANK, RCC_TR_EXTENT, RCC_TR_UNIQUE, RCC_TR_REFTMP, RCC_TR_VOID, RCC_TR_INTEGRAL, RCC_TR_FLOAT, RCC_TR_ARITH, RCC_TR_FUND, RCC_TR_COMPOUND, RCC_TR_SIGNED, RCC_TR_UNSIGNED,
+    RCC_TR_RANK, RCC_TR_EXTENT, RCC_TR_UNIQUE, RCC_TR_REFTMP, RCC_TR_REFCONV, RCC_TR_VOID, RCC_TR_INTEGRAL, RCC_TR_FLOAT, RCC_TR_ARITH, RCC_TR_FUND, RCC_TR_COMPOUND, RCC_TR_SIGNED, RCC_TR_UNSIGNED,
     RCC_TR_COMPLETE, RCC_TR_TDEF, RCC_TR_TCOPY, RCC_TR_NDEF, RCC_TR_NCOPY, RCC_TR_SENUM, RCC_TR_HNASG, RCC_TR_HTASG, RCC_TR_INVOCABLE, RCC_TR_LAYOUT, RCC_TR_PIBASE, RCC_TR_LAST
 };
 static const struct { const char *name; int id; } RCC_xtraits[] = {
     {"is_same", RCC_TR_SAME}, {"is_same_as", RCC_TR_SAME}, {"is_base_of", RCC_TR_BASEOF}, {"builtin_is_virtual_base_of", RCC_TR_VBASEOF}, {"is_enum", RCC_TR_ENUM}, {"is_class", RCC_TR_CLASS},
     {"is_union", RCC_TR_UNION}, {"is_final", RCC_TR_FINAL}, {"is_empty", RCC_TR_EMPTY}, {"is_pod", RCC_TR_POD}, {"is_trivial", RCC_TR_TRIVIAL},
-    {"is_trivially_copyable", RCC_TR_TCOPYABLE}, {"is_standard_layout", RCC_TR_STDLAY}, {"is_literal_type", RCC_TR_LITERAL}, {"is_aggregate", RCC_TR_AGG},
+    {"is_trivially_copyable", RCC_TR_TCOPYABLE}, {"is_standard_layout", RCC_TR_STDLAY}, {"is_literal_type", RCC_TR_LITERAL}, {"builtin_is_structural", RCC_TR_STRUCTURAL}, {"builtin_is_implicit_lifetime", RCC_TR_LIFETIME}, {"is_aggregate", RCC_TR_AGG},
     {"is_abstract", RCC_TR_ABSTRACT}, {"is_polymorphic", RCC_TR_POLY}, {"has_virtual_destructor", RCC_TR_VDTOR}, {"is_constructible", RCC_TR_CTIBLE},
     {"is_nothrow_constructible", RCC_TR_NCTIBLE}, {"is_trivially_constructible", RCC_TR_TCTIBLE}, {"is_assignable", RCC_TR_ASSIGN},
     {"is_nothrow_assignable", RCC_TR_NASSIGN}, {"is_trivially_assignable", RCC_TR_TASSIGN}, {"is_convertible", RCC_TR_CONV}, {"is_convertible_to", RCC_TR_CONV},
@@ -32,7 +32,7 @@ static const struct { const char *name; int id; } RCC_xtraits[] = {
     {"is_unbounded_array", RCC_TR_UARRAY}, {"is_pointer", RCC_TR_PTR}, {"is_const", RCC_TR_CONST}, {"is_volatile", RCC_TR_VOLATILE}, {"is_object", RCC_TR_OBJECT},
     {"is_scalar", RCC_TR_SCALAR}, {"is_member_pointer", RCC_TR_MEMPTR}, {"is_member_object_pointer", RCC_TR_MEMOBJ}, {"is_member_function_pointer", RCC_TR_MEMFN},
     {"array_rank", RCC_TR_RANK}, {"array_extent", RCC_TR_EXTENT}, {"has_unique_object_representations", RCC_TR_UNIQUE},
-    {"reference_constructs_from_temporary", RCC_TR_REFTMP}, {"reference_converts_from_temporary", RCC_TR_REFTMP}, {"reference_binds_to_temporary", RCC_TR_REFTMP},
+    {"reference_constructs_from_temporary", RCC_TR_REFTMP}, {"reference_converts_from_temporary", RCC_TR_REFCONV}, {"reference_binds_to_temporary", RCC_TR_REFTMP},
     {"is_void", RCC_TR_VOID}, {"is_integral", RCC_TR_INTEGRAL}, {"is_floating_point", RCC_TR_FLOAT}, {"is_arithmetic", RCC_TR_ARITH},
     {"is_fundamental", RCC_TR_FUND}, {"is_compound", RCC_TR_COMPOUND}, {"is_signed", RCC_TR_SIGNED}, {"is_unsigned", RCC_TR_UNSIGNED},
     {"is_complete_type", RCC_TR_COMPLETE}, {"has_trivial_constructor", RCC_TR_TDEF}, {"has_trivial_copy", RCC_TR_TCOPY}, {"has_nothrow_constructor", RCC_TR_NDEF},
@@ -76,8 +76,32 @@ static int RCC_xtdtible(RCC_State *S, RCC_Type *t, int how) { /* destructible: 0
     RCC_xdeclimplicit(S, RCC_xclsof(t));
     d = RCC_xclsof(t)->dtor;
     if (d && (d->del || d->acc)) return 0;
+    if (RCC_xclsof(t)->isunion && (!d || d->implicit)) { /* deleted if a member needs one */
+        const RCC_Field *f;
+        for (f = t->uq->rec->fields; f; f = f->next) if (RCC_xisclass(f->ty) && RCC_xhasdtor(S, f->ty)) return 0;
+    }
     if (how == 2) return !RCC_xhasdtor(S, t);
     return how == 0 || !d || RCC_xnothrowfn(S, d);
+}
+
+/* May a template parameter have type t? */
+static int RCC_xstructural(RCC_State *S, RCC_Type *t) {
+    const RCC_Field *f;
+    RCC_Cls *c;
+    int i;
+    if (t->ref) return t->ref == 1;
+    if (t->kind == RCC_VOID || t->kind == RCC_FUNC || t->kind == RCC_ARRAY) return 0;
+    c = RCC_xclsof(t);
+    if (!c) return 1;
+    if (!RCC_xcomplete(S, t)) RCC_error(S, S->tok.loc, "'%s' is incomplete", RCC_xtystr(S, t));
+    if (RCC_xhasdtor(S, t)) return 0;
+    for (i = 0; i < c->nbase; i++) if (c->base[i].acc || !RCC_xstructural(S, c->base[i].ty)) return 0;
+    for (f = t->uq->rec->fields; f; f = f->next) if (!f->isbase) {
+        t = f->ty;
+        while (t->kind == RCC_ARRAY) t = t->base;
+        if (f->acc || f->mut || !RCC_xstructural(S, t)) return 0;
+    }
+    return 1;
 }
 
 /* Can a t be made from the types a? how: 1 without throwing, 2 trivially. */
@@ -87,10 +111,12 @@ static int RCC_xmakes(RCC_State *S, RCC_Type *t, RCC_Type **a, int n, int how, i
     int i, ok = 0, throws = S->x->c.throws;
     uint8_t un = S->x->c.uneval;
     if (t->kind == RCC_VOID || t->kind == RCC_FUNC) return 0;
-    if (t->kind == RCC_ARRAY) { if (n || t->len < 0) return 0; while (t->kind == RCC_ARRAY) t = t->base; }
+    if (t->kind == RCC_ARRAY && n && (S->std < 2020 || t->len < 0 || copyinit)) return 0;
+    if (t->kind == RCC_ARRAY && n == 1 && RCC_xnoref(a[0])->kind == RCC_ARRAY) { const RCC_Type *b = t; while (b->kind == RCC_ARRAY) b = b->base; if (!RCC_xisclass(b)) return 0; }
+    if (t->kind == RCC_ARRAY && !n) { if (t->len < 0) return 0; while (t->kind == RCC_ARRAY) t = t->base; }
     if (t->ref && n != 1) return 0;
-    if (!t->ref && !RCC_xisclass(t) && n > 1) return 0;
-    for (i = 0; i < n; i++) { if (a[i]->kind == RCC_VOID) return 0; *pa = RCC_xfakenode(S, a[i]); pa = &(*pa)->next; }
+    if (!t->ref && !RCC_xisclass(t) && t->kind != RCC_ARRAY && n > 1) return 0;
+    for (i = 0; i < n; i++) { if (a[i]->kind == RCC_VOID || (a[i]->kind == RCC_FUNC && a[i]->fq)) return 0; *pa = RCC_xfakenode(S, a[i]); pa = &(*pa)->next; }
     if (RCC_xisclass(t) && !RCC_xcomplete(S, t)) RCC_error(S, S->tok.loc, "'%s' is incomplete", RCC_xtystr(S, t));
     if (RCC_TRY(S, s)) {
         S->x->c.uneval = 1;
@@ -105,7 +131,9 @@ static int RCC_xmakes(RCC_State *S, RCC_Type *t, RCC_Type **a, int n, int how, i
         if (how == 2 && ok) {
             RCC_Node *q = r;
             while (q->op == RCC_N_CAST || q->op == RCC_N_DEREF || q->op == RCC_N_ADDR) q = q->a;
-            if (q->op == RCC_N_XCTOR || q->op == RCC_N_CALL || q->op == RCC_N_XTEMP || q->op == RCC_N_XAGG) ok = 0;
+            if (n > 1 && q->op == RCC_N_XAGG) { /* C++20: T(a, b) of an aggregate */
+                for (q = q->b; q; q = q->next) if (q->op == RCC_N_XCTOR || q->op == RCC_N_CALL || q->op == RCC_N_XTEMP || q->op == RCC_N_XAGG) ok = 0;
+            } else if (q->op == RCC_N_XCTOR || q->op == RCC_N_CALL || q->op == RCC_N_XTEMP || q->op == RCC_N_XAGG) ok = 0;
             if (!n && RCC_xisclass(t) && RCC_xclsof(t)->ntdef) ok = 0;
         }
         RCC_xsoftout(S, &s, 0);
@@ -121,7 +149,7 @@ static int RCC_xassigns(RCC_State *S, RCC_Type *t, RCC_Type *a, int how) {
     RCC_Soft s;
     int ok = 0, throws = S->x->c.throws;
     uint8_t un = S->x->c.uneval;
-    if (t->kind == RCC_VOID || a->kind == RCC_VOID) return 0;
+    if (t->kind == RCC_VOID || a->kind == RCC_VOID || (a->kind == RCC_FUNC && a->fq)) return 0;
     if (RCC_TRY(S, s)) {
         RCC_Node *l = RCC_xfakenode(S, t), *r;
         S->x->c.uneval = 1;
@@ -146,13 +174,13 @@ static int RCC_xtrivcopyable(RCC_State *S, RCC_Type *t) {
     if (!(c = RCC_xclsof(t))) return 1;
     if (!RCC_xcomplete(S, t)) RCC_error(S, S->tok.loc, "'%s' is incomplete", RCC_xtystr(S, t));
     RCC_xdeclimplicit(S, c);
-    if (RCC_xhasdtor(S, t) || (c->dtor && c->dtor->del)) return 0;
+    if (RCC_xhasdtor(S, t) && !(c->dtor && c->dtor->del && !c->dtor->implicit)) return 0;
     for (i = 0; i < 4; i++) d[i] = RCC_xfindck(S, c, i > 1, i & 1 ? 11 : 10);
     if (d[0] && !d[0]->del) { any = 1; if (c->ntcopy) return 0; }
     if (d[1] && !d[1]->del) { any = 1; if (c->ntmove) return 0; }
     if (d[2] && !d[2]->del) { any = 1; if (c->ntcasg) return 0; }
     if (d[3] && !d[3]->del) { any = 1; if (c->ntmasg) return 0; }
-    return any;
+    return any || !c->dyn; /* with none of them left, compilers agree on this */
 }
 
 static int64_t RCC_xunique(RCC_State *S, RCC_Type *t) { /* the size without padding if every bit counts, or -1 */
@@ -165,6 +193,7 @@ static int64_t RCC_xunique(RCC_State *S, RCC_Type *t) { /* the size without padd
     if (RCC_xclsof(t)->empty) return 0;
     for (f = t->rec->fields; f; f = f->next) {
         int64_t k;
+        if (f->bitw > 0 && !f->name) return -1;
         if (f->bitw >= 0) { bits += f->bitw; continue; }
         if (f->ty->ref) k = 8; else k = RCC_xunique(S, f->ty);
         if (k < 0 || (!f->isbase && k != RCC_sizeof(S, f->ty))) return -1;
@@ -217,6 +246,8 @@ static int64_t RCC_xtraitval(RCC_State *S, int id, RCC_Type **v, int n, uint32_t
     case RCC_TR_TCOPYABLE: return RCC_xtrivcopyable(S, t);
     case RCC_TR_STDLAY: return !t->ref && t->kind != RCC_FUNC && t->kind != RCC_VOID && (!c || RCC_xstdlayout(c));
     case RCC_TR_LITERAL: return !c || (!RCC_xhasdtor(S, e) && (c->isagg || c->constexprctor || c->lambda || !c->ntdef));
+    case RCC_TR_STRUCTURAL: return RCC_xstructural(S, t);
+    case RCC_TR_LIFETIME: return !t->ref && t->kind != RCC_FUNC && t->kind != RCC_VOID && (t->kind == RCC_ARRAY || !c || (c->isagg ? !c->dtor || c->dtor->implicit || (c->dtor->dflt && !c->dtor->oml) : RCC_xtrivcopyable(S, e) && c->dtor && !c->dtor->del));
     case RCC_TR_AGG: return t->kind == RCC_ARRAY || (c && c->isagg);
     case RCC_TR_ABSTRACT: return c && c->abstract;
     case RCC_TR_POLY: return c && RCC_xispoly(c);
@@ -255,13 +286,14 @@ static int64_t RCC_xtraitval(RCC_State *S, int id, RCC_Type **v, int n, uint32_t
     case RCC_TR_MEMFN: return k == RCC_C_MEMPTR && RCC_xispmf(t);
     case RCC_TR_RANK: for (n = 0; t->kind == RCC_ARRAY; t = t->base) n++; return n;
     case RCC_TR_UNIQUE: { int64_t z = RCC_xunique(S, t); return z > 0 && z == RCC_sizeof(S, t); }
-    case RCC_TR_REFTMP: {
+    case RCC_TR_REFTMP: case RCC_TR_REFCONV: {
         RCC_Type *b;
-        if (!t->ref || u->kind == RCC_VOID || !RCC_xmakes(S, t, &u, 1, 0, 0)) return 0;
+        if (!t->ref || u->kind == RCC_VOID || !RCC_xmakes(S, t, &u, 1, 0, id == RCC_TR_REFCONV)) return 0;
         b = RCC_xuq(S, t->base);
         if (RCC_xuq(S, RCC_xnoref(u)) == b) return !u->ref;
         { RCC_Path p; if (RCC_xisclass(b) && RCC_xisclass(RCC_xnoref(u)) && RCC_xbase(S, RCC_xnoref(u)->uq, b, &p)) return !u->ref; }
-        return !RCC_xisclass(RCC_xnoref(u));
+        if (!RCC_xisclass(RCC_xnoref(u))) return 1;
+        { RCC_Ics i; memset(&i, 0, sizeof i); RCC_xics(S, RCC_xfakenode(S, u), t, id == RCC_TR_REFTMP ? RCC_I_DIRECT : 0, &i); return i.fn && i.fn->sp == RCC_SP_CONV ? !i.fn->ty->base->ref : i.tolref; }
     }
     case RCC_TR_VOID: return t->kind == RCC_VOID;
     case RCC_TR_INTEGRAL: return k == RCC_C_INT;
@@ -387,6 +419,11 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
     if (strncmp(n, "__builtin_", 10)) { *known = 0; return NULL; }
     n += 10;
     if (!strcmp(n, "is_constant_evaluated")) { RCC_next(S); RCC_next(S); RCC_expect(S, ')'); return RCC_node(S, RCC_N_XCEVAL, S->x->t_bool, NULL, NULL); }
+    if (!strcmp(n, "rxx_scope")) { /* for <meta>: the function, class or namespace that the call is in */
+        RCC_next(S); RCC_next(S); RCC_expect(S, ')');
+        if (S->x->c.dep) return RCC_xdepinfo(S);
+        return RCC_num(S, S->x->t_info, S->x->dloc ? RCC_xrhere(S, S->x->dfn, S->x->dsc) : RCC_xrhere(S, S->x->c.infn, S->x->c.sc));
+    }
     if (!strcmp(n, "LINE") || !strcmp(n, "FILE") || !strcmp(n, "FUNCTION")) {
         RCC_File *f = NULL;
         int line = RCC_line_at(S, S->x->dloc ? S->x->dloc : loc, &f);
@@ -420,6 +457,32 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
         if (a) b = RCC_node(S, RCC_N_CAST, w, RCC_xrval(S, a), NULL);
         if (i == 1) return RCC_xbuiltinop(S, RCC_T_EQ, r, RCC_num(S, w, 0), loc);
         return RCC_node(S, RCC_N_LAND, S->x->t_bool, RCC_xbool(S, RCC_xbuiltinop(S, RCC_T_EQ, r, b, loc)), RCC_xbool(S, RCC_xbuiltinop(S, '<', b, RCC_num(S, w, len), loc)));
+    }
+    if (!strcmp(n, "current_exception") || !strcmp(n, "uncaught_exceptions") || !strcmp(n, "observable_checkpoint")) {
+        RCC_Look l;
+        RCC_next(S); RCC_next(S); RCC_expect(S, ')');
+        if (*n == 'o') return RCC_node(S, RCC_N_CAST, RCC_VOID_T(S), RCC_num(S, RCC_INT_T(S), 0), NULL); /* nothing here moves back before undefined behaviour */
+        if (*n == 'u') return RCC_xcallfn(S, RCC_xruntime(S, "_ZSt19uncaught_exceptionsv", "i"), NULL, NULL, loc, 0);
+        if (!S->x->std || !RCC_xlookin(S, S->x->std, RCC_intern(S, n), &l) || !l.fn) RCC_error(S, loc, "'%s' needs <exception>", y->name);
+        return RCC_xcallfn(S, l.fn->d, NULL, NULL, loc, 0);
+    }
+    if (!strcmp(n, "eh_ptr_adjust_ref")) { /* only does something in a constant expression */
+        RCC_Look l;
+        RCC_Sym *f = RCC_intern(S, "__rxx_eh_ref");
+        if (!RCC_xlookin(S, S->x->glob, f, &l)) { RCC_xprelude(S, "extern \"C\" inline void __rxx_eh_ref ( void * , int ) { }"); RCC_xlookin(S, S->x->glob, f, &l); }
+        RCC_next(S); RCC_next(S);
+        return RCC_xcallfn(S, l.fn->d, NULL, RCC_xarglist(S, ')'), loc, 0);
+    }
+    if (!strcmp(n, "type_order")) { /* by their mangled names */
+        const char *s[2];
+        RCC_next(S); RCC_next(S);
+        k = RCC_xtypelist(S, v, 2);
+        RCC_expect(S, ')');
+        if (k != 2) RCC_error(S, loc, "too few types");
+        if (v[0]->dep || v[1]->dep) return RCC_xdepnode(S);
+        for (i = 0; i < 2; i++) s[i] = RCC_xmangletype(S, "", v[i]);
+        k = strcmp(s[0], s[1]);
+        return RCC_xordval(S, RCC_xordering(S, 2, loc), k < 0 ? "less" : k ? "greater" : "equal", loc);
     }
     if (!strncmp(n, "coro_", 5)) return RCC_xcobuiltin(S, n, loc);
     if (!strcmp(n, "source_location")) { /* a pointer to a constant std::source_location::__impl */
@@ -547,7 +610,7 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
 
 static int RCC_xhasbuiltin(const RCC_Sym *y) { /* __has_builtin */
     static const char *const other[] = {"__builtin_addressof", "__builtin_launder", "__builtin_is_constant_evaluated", "__builtin_operator_new", "__builtin_operator_delete",
-                                        "__builtin_LINE", "__builtin_is_corresponding_member", "__builtin_is_pointer_interconvertible_with_class", "__builtin_FILE", "__builtin_FUNCTION", "__builtin_source_location", "__builtin_coro_done", "__builtin_coro_resume", "__builtin_coro_destroy", "__builtin_coro_promise", "__builtin_bit_cast", "__make_integer_seq", "__type_pack_element", "__builtin_popcountg", "__builtin_clzg", "__builtin_ctzg"};
+                                        "__builtin_LINE", "__builtin_is_corresponding_member", "__builtin_is_pointer_interconvertible_with_class", "__builtin_FILE", "__builtin_FUNCTION", "__builtin_source_location", "__builtin_coro_done", "__builtin_coro_resume", "__builtin_coro_destroy", "__builtin_coro_promise", "__builtin_bit_cast", "__builtin_current_exception", "__builtin_uncaught_exceptions", "__builtin_eh_ptr_adjust_ref", "__builtin_observable_checkpoint", "__builtin_type_order", "__make_integer_seq", "__type_pack_element", "__builtin_popcountg", "__builtin_clzg", "__builtin_ctzg"};
     size_t i;
     if (RCC_xfindtrait(y) || RCC_find_builtin(y)) return 1;
     if (!strncmp(y->name, "__", 2)) for (i = 0; i < sizeof RCC_xtytraits / sizeof *RCC_xtytraits; i++) if (!strcmp(y->name + 2, RCC_xtytraits[i])) return 1;

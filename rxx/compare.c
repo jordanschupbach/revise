@@ -257,7 +257,7 @@ static void RCC_ximpliciteq(RCC_State *S, RCC_Cls *c) {
     e = d->meth ? RCC_xdeclfn(S, c->sc, &dc, &a, 1) : RCC_xfriend(S, c, &dc, &a);
     e->reqst = d->reqst;
     e->ck = RCC_CK_CMP;
-    e->dflt = e->is_inline = e->cexpr = 1;
+    e->dflt = e->is_inline = e->cexpr = e->implicit = 1;
     e->inclass = d->inclass;
     e->defined |= 1;
     e->virt = d->virt;

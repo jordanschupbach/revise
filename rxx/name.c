@@ -85,7 +85,7 @@ static void RCC_xaddname(RCC_State *S, RCC_Scp *sc, RCC_Decl *d, RCC_Sym *y) {
         n->tag = d;
         n->tagexp = S->x->exporting;
     } else {
-        RCC_xclash(S, n->fn ? n->fn->d : d->kind == RCC_D_NS || (d->kind == RCC_D_TYPEDEF && n->tag && d->ty->uq != n->tag->ty) ? n->tag : tm, d, y);
+        if (!d->twice) RCC_xclash(S, n->fn ? n->fn->d : d->kind == RCC_D_NS || (d->kind == RCC_D_TYPEDEF && n->tag && d->ty->uq != n->tag->ty) ? n->tag : tm, d, y);
         n->d = d;
         n->dexp = S->x->exporting;
     }
@@ -100,9 +100,21 @@ static RCC_Decl *RCC_xnewdecl(RCC_State *S, int kind, RCC_Sym *name, RCC_Type *t
     return d;
 }
 
+/* Is d called '_' and allowed to share that name with others? */
+static int RCC_xnameless(RCC_State *S, const RCC_Decl *d) {
+    return S->std >= 2026 && d->name->name[0] == '_' && !d->name->name[1] && (d->kind == RCC_D_LOCAL || d->kind == RCC_D_BIND || d->kind == RCC_D_FIELD || d->kind == RCC_D_PACK);
+}
+
 /* A name in the function being parsed. */
 static void RCC_xbindlocal(RCC_State *S, RCC_Decl *d) {
+    const RCC_Decl *o = d->name ? d->name->decl : NULL;
     d->lc = S->x->c.lc;
+    /* the names in the head of a statement or function belong to the block after it, too */
+    if (o && o != d && o->lc == d->lc && (o->scope == d->scope || (o->scope == d->scope - 1 && S->x->fn.bctx && S->x->fn.bctx->open && !(S->x->fn.bctx->up && S->x->fn.bctx->up->open))) && !o->tmplt && !d->tmplt) {
+        if (RCC_xnameless(S, d)) d->twice = 1;
+        else if ((d->kind == RCC_D_LOCAL || d->kind == RCC_D_BIND || (d->kind == RCC_D_VAR && !d->is_extern)) && (o->kind == RCC_D_LOCAL || o->kind == RCC_D_BIND || (o->kind == RCC_D_VAR && !o->is_extern)))
+            RCC_error(S, d->loc ? d->loc : S->tok.loc, "'%s' is already declared in this block", d->name->name);
+    }
     if (d->name) { RCC_bind(S, d->name, d, 0); S->x->serial++; }
 }
 
@@ -128,6 +140,7 @@ static int RCC_xfound(const RCC_Look *l) { return l->d || l->tag || l->fn; }
 
 static void RCC_xmerge(RCC_State *S, RCC_Look *l, const RCC_Name *n) {
     if (!n) return;
+    if (n->d && n->d->twice) l->amb = 1;
     if (n->d) { if (!l->d) l->d = n->d; else if (l->d != n->d && !(l->d->kind == RCC_D_TYPEDEF && n->d->kind == RCC_D_TYPEDEF && l->d->ty == n->d->ty) && !(l->d->kind == RCC_D_NS && n->d->kind == RCC_D_NS && l->d->ns == n->d->ns)) l->amb = 1; }
     if (n->tag) { if (!l->tag) l->tag = n->tag; else if (l->tag != n->tag) l->amb = 1; }
     if (n->fn) {
@@ -173,7 +186,13 @@ static void RCC_xnslook(RCC_State *S, RCC_Scp *s, RCC_Sym *y, RCC_Look *l, int d
     if (S->x->mods && s->d) RCC_xmodlook(S, s, y, l);
     else RCC_xmerge(S, l, RCC_xentry(S, s, y, 0));
     for (i = 0; i < s->nuse; i++)
-        if (dirs || (s->use[i]->inl && s->use[i]->up == s)) RCC_xnslook(S, s->use[i], y, l, dirs);
+        if (s->use[i]->inl && s->use[i]->up == s) RCC_xnslook(S, s->use[i], y, l, dirs);
+        else if (dirs) { /* what it declares itself hides what it uses */
+            RCC_Look k;
+            memset(&k, 0, sizeof k);
+            RCC_xnslook(S, s->use[i], y, &k, 0);
+            RCC_xnslook(S, s->use[i], y, l, !RCC_xfound(&k));
+        }
     s->busy = 0;
 }
 
@@ -346,6 +365,7 @@ static int RCC_xlookup(RCC_State *S, RCC_Sym *y, RCC_Look *l) {
             f->d = d;
             l->fn = f;
         } else l->d = d;
+        l->amb = d->twice;
         return 1;
     }
     for (s = S->x->c.sc; s; s = s->up) {
@@ -384,7 +404,7 @@ static void RCC_xassoc(RCC_State *S, RCC_Assoc *a, RCC_Type *t) {
     int i;
     for (;;) {
         if (t->xk == RCC_XK_MEMPTR) RCC_xassoc(S, a, t->cls);
-        if (t->xk == RCC_XK_MEMPTR || t->kind == RCC_PTR || t->kind == RCC_ARRAY) t = t->base;
+        if (t->xk == RCC_XK_MEMPTR || (t->kind == RCC_PTR && t->xk != RCC_XK_INFO) || t->kind == RCC_ARRAY) t = t->base;
         else break;
     }
     if (t->kind == RCC_FUNC) {
@@ -393,6 +413,11 @@ static void RCC_xassoc(RCC_State *S, RCC_Assoc *a, RCC_Type *t) {
         return;
     }
     if (t->isenum && t->td) { RCC_xassocns(a, RCC_xnsof(t->td->sc)); return; }
+    if (t->xk == RCC_XK_INFO && S->x->std) {
+        const RCC_Name *n = RCC_xentry(S, S->x->std, RCC_intern(S, "meta"), 0);
+        if (n && n->d && n->d->kind == RCC_D_NS) RCC_xassocns(a, n->d->ns);
+        return;
+    }
     if (!RCC_xisclass(t)) return;
     t = t->uq;
     for (i = 0; i < a->nseen; i++) if (a->seen[i] == t) return;

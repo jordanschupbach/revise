@@ -33,7 +33,7 @@ static RCC_Tok *RCC_xconcepthere(RCC_State *S) {
         RCC_xseek(S, st);
         if (!ok) return NULL;
     }
-    return id.l.d && id.l.d->kind == RCC_D_TMPL && id.l.d->tm->kind == RCC_TM_CONCEPT ? e : NULL;
+    return id.l.d && id.l.d->kind == RCC_D_TMPL && (id.l.d->tm->kind == RCC_TM_CONCEPT || (id.l.d->tm->kind == RCC_TM_PARAM && id.l.d->tm->form == RCC_TM_CONCEPT)) ? e : NULL;
 }
 
 /* The end of "C auto" or "C decltype(auto)" at the current token, or NULL. */
@@ -495,7 +495,7 @@ static RCC_Node *RCC_xrequires(RCC_State *S) {
         }
         RCC_xseek(S, body + 1);
         S->x->c.uneval = 1;
-        S->x->c.nogt = 0;
+        S->x->c.nogt = S->x->c.defer = 0;
         while (S->tok.k != '}') RCC_xrequirement(S);
         RCC_xsoftout(S, &s, 0);
         RCC_xrestorecx(S, &s.cx);

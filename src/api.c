@@ -200,6 +200,7 @@ int RCC_option(RCC_State *S, const char *o) {
     else if (!strcmp(o, "-funsigned-char")) S->unsigned_char = 1;
     else if (!strcmp(o, "-fno-exceptions")) S->noeh = 1;
     else if (!strcmp(o, "-Wno-narrowing")) S->narrow = 1;
+    else if (RCC_EXT_OPTION(S, o)) {}
     else if (!strcmp(o, "-shared")) S->shared = S->pic = 1;
     else if (!strcmp(o, "-static")) S->staticlink = 1;
     else if (!strcmp(o, "-pie")) S->pie = S->gotdata = 1;

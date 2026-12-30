@@ -1,3 +1,4 @@
-/* error: 'A' is incomplete */
-struct A;
-void f(A *a) { throw *a; }
+/* error: which is incomplete, is thrown */
+struct S;
+void f(S *p) { throw p; }
+int main() { }

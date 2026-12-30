@@ -132,3 +132,28 @@ delimited escape | 23 | - | n | const char *s = "\\x{41}";
 !named character | 23 | - | n | const char16_t *s = u"\\N{LATIN SMALL LETTER A}";
 modules | 20 | - | n | module;\nexport module m; export int f() { return 1; }
 constinit thread_local | 20 | - | n | constinit thread_local int t = 5; int f() { return t; }
+pack indexing | 26 | - | n | template <class... T> using Last = T...[sizeof...(T) - 1]; Last<char, int> x; template <int... N> constexpr int first = N...[0]; static_assert(first<4, 5> == 4, "");
+placeholder variable | 26 | - | n | int f(); void g() { int _ = f(); int _ = f(); }
+deleted function with a reason | 26 | - | n | void f(int) = delete("use g");
+computed static_assert message | 26 | - | n | struct M { constexpr int size() const { return 2; } constexpr const char *data() const { return "ab"; } }; static_assert(true, M{});
+friend pack | 26 | - | n | class A; template <class... T> class B { friend T...; }; B<A, int> b;
+consteval block | 26 | - | n | consteval { int i = 1; i++; }
+structured binding pack | 26 | - | n | struct P { int a, b, c; }; template <class T> int f(T p) { auto [x, ...r] = p; return sizeof...(r); } int n = f(P{1, 2, 3});
+structured binding attribute | 26 | - | n | struct P { int a, b; }; void f() { auto [x, y [[maybe_unused]]] = P{1, 2}; (void)x; }
+structured binding as a condition | 26 | - | n | struct R { int a, b; explicit operator bool() const { return a; } }; int f() { if (auto [a, b] = R{1, 2}) return b; return 0; }
+constexpr structured binding | 26 | - | n | constexpr int a[2] = {1, 2}; constexpr auto [x, y] = a; static_assert(x + y == 3);
+expansion statement | 26 | - | n | int f() { int s = 0; template for (auto x : {1, 2L, 'c'}) { s += x; } return s; }
+contracts | 26 | - | n | int f(const int x) pre(x > 0) post(r: r > x) { contract_assert(x != 5); return x + 1; }
+concept template parameter | 26 | - | n | template <class T> concept Big = sizeof(T) > 4; template <template <class> concept C, class T> constexpr bool is = C<T>; static_assert(is<Big, double> && !is<Big, char>);
+variable template parameter | 26 | - | n | template <class T> constexpr int size = sizeof(T); template <template <class> auto V, class T> constexpr int twice = 2 * V<T>; static_assert(twice<size, char> == 2);
+trivial union | 26 | - | n | struct S { S() {} ~S() {} int i; }; union U { S s; int i; }; int f() { U u; u.i = 3; return u.i; }
+throw in a constant | 26 | - | n | #include <exception>\nconstexpr int f() { try { throw 3; } catch (int i) { return i; } return 0; } static_assert(f() == 3);
+#embed in C++ | 26 | - | n | const unsigned char d[] = {\n#embed __FILE__ limit(4)\n}; static_assert(sizeof d == 4);
+returned reference to a temporary | 98 | 23 | n | const int &f() { return 1; }
+arithmetic of two enums | 98 | 23 | n | enum A { a }; enum B { b }; int x = a + b;
+comparison of arrays | 98 | 23 | n | int a[2], b[2]; bool c = a == b;
+reflection | 26 | - | n | constexpr auto r = ^^int; typename [: r :] i = 1; static_assert(__is_same(decltype(i), int));
+reflection of members | 26 | - | n | struct S { int a; }; int f(S s) { constexpr auto m = ^^S::a; return s.[: m :]; }
+annotations | 26 | - | n | #include <meta>\n[[=3]] int x; static_assert(std::meta::extract<int>(std::meta::annotations_of(^^x)[0]) == 3);
+define_aggregate | 26 | - | n | #include <meta>\nstruct S; consteval { std::meta::define_aggregate(^^S, {std::meta::data_member_spec(^^int, {.name = "a"})}); } int f(S s) { return s.a; }
+define_static_array | 26 | - | n | #include <meta>\n#include <vector>\nconstexpr auto a = std::define_static_array(std::vector<int>{1, 2}); static_assert(a.size() == 2);

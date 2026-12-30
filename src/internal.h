@@ -35,6 +35,8 @@
 #define RCC_EXT_LEX(S, t, s, p) 0
 #define RCC_EXT_CALLED(S, noret)
 #define RCC_EXT_LOAD(S, n)
+#define RCC_EXT_BIN(S, n, op, ty, a, b) RCC_bin(S, op, ty, a, b)
+#define RCC_EXT_NOFOLD(S, op, t, x, y) 0
 #define RCC_EXT_COERCE(S, n, t) RCC_coerce(S, n, t, "argument")
 #define RCC_EXT_FREE(S)
 #define RCC_EXT_CONST(S)
@@ -42,6 +44,7 @@
 #define RCC_EXT_NEED(S, d)
 #define RCC_EXT_PLACE(S, t, f, off, al) (off)
 #define RCC_EXT_LAID(S, t, size)
+#define RCC_EXT_HEADER(S, dir, name, len) NULL
 #define RCC_EXT_ISSRC(S, path) 0
 #define RCC_EXT_SOURCE(S, path)
 #define RCC_EXT_STD(S, v, gnu) 0
@@ -51,6 +54,7 @@
 #define RCC_EXT_SKIPDIR(S, i) 0
 #define RCC_EXT_DEFS(S, b)
 #define RCC_EXT_BUILTIN(S, y) 0
+#define RCC_EXT_HASATTR(S, y, v) 0
 #define RCC_EXT_CLEANUP(S, a) RCC_error(S, (S)->tok.loc, "the cleanup attribute is not supported")
 #define RCC_EXT_ATTR(S, y, a)
 #define RCC_EXT_LIBS(S)
@@ -69,6 +73,7 @@
 #define RCC_EXT_REGISTER(S, on)
 #define RCC_PROG "rcc"
 #define RCC_EXT_USAGE
+#define RCC_EXT_OPTION(S, o) 0
 #define RCC_PARMS(d) (d)->ty->params
 #endif
 

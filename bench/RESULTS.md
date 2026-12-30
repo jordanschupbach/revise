@@ -9,6 +9,81 @@ Since phase 8, times are the fastest of many interleaved runs instead of the
 mean, because other programs were running on the machine; do not compare them
 too closely with older sections.
 
+# After C++26
+
+Measured with g++ 16.2 and clang 22.1. The projects that `test-projects` and
+`test-rxx-projects` download were not there, so their rows are missing.
+
+## rcc: Size
+
+| | rcc | TCC |
+|---|---|---|
+| stripped binary | 494 KiB | 391 KiB |
+| source lines | 15835 | not measured |
+
+## rcc: Compile speed (milliseconds, source to object file)
+
+| input | rcc | rcc built by itself | rcc -O2 | tcc | gcc -O0 | gcc -O2 | clang -O0 | clang -O2 |
+|---|---|---|---|---|---|---|---|---|
+| rcc | 14.7 | 18.6 | 50.6 | 13.0 | 869.8 | 6611.2 | 243.4 | 3885.6 |
+
+## rcc: Output speed (milliseconds to run)
+
+| program | rcc -O0 | rcc -O2 | tcc | gcc -O0 | gcc -O2 | clang -O2 |
+|---|---|---|---|---|---|---|
+| fannkuch | 14.0 | 8.7 | 14.3 | 13.6 | 9.2 | 9.2 |
+| hash | 111.3 | 90.7 | 115.8 | 105.5 | 81.7 | 80.3 |
+| matmul | 237.0 | 41.4 | 237.1 | 236.2 | 20.1 | 33.5 |
+| nbody | 43.3 | 14.3 | 45.5 | 47.6 | 14.4 | 13.9 |
+| vm | 67.4 | 35.6 | 61.1 | 86.6 | 82.7 | 35.8 |
+
+## r++: Size
+
+| | r++ | of which rcc |
+|---|---|---|
+| stripped binary | 1326 KiB | 494 KiB |
+| source lines | 40813 | 15835 |
+
+## r++: Compile speed (milliseconds, source to object file)
+
+| input | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| hello | 16.5 | 18.9 | 132.8 | 137.1 | 151.0 | 151.5 |
+| json | 42.7 | 48.8 | 496.1 | 760.2 | 348.4 | 527.7 |
+| headers | 66.4 | 67.0 | 468.8 | 463.6 | 506.8 | 504.0 |
+
+## r++: Output speed (milliseconds to run)
+
+| program | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| except | 57.5 | 46.7 | 43.2 | 30.8 | 50.4 | 37.9 |
+| json | 210.6 | 18.1 | 143.5 | 13.1 | 146.3 | 12.8 |
+| map | 106.8 | 37.1 | 94.0 | 35.8 | 91.5 | 25.2 |
+| sort | 109.6 | 28.4 | 48.3 | 26.5 | 56.1 | 25.3 |
+| string | 52.1 | 7.8 | 37.8 | 6.4 | 38.9 | 7.2 |
+| vec3 | 27.0 | 4.0 | 21.5 | 3.4 | 28.3 | 4.2 |
+| virtual | 70.9 | 10.6 | 70.7 | 10.7 | 72.4 | 10.2 |
+
+## r++: Size of the programs (KiB, stripped)
+
+| program | r++ -O0 | r++ -O2 | g++ -O0 | g++ -O2 | clang++ -O0 | clang++ -O2 |
+|---|---|---|---|---|---|---|
+| except | 5.8 | 5.6 | 14.3 | 14.3 | 14.2 | 14.2 |
+| json | 101.5 | 26.0 | 94.5 | 38.5 | 90.4 | 30.4 |
+| map | 30.4 | 9.8 | 34.3 | 14.3 | 34.3 | 14.2 |
+| sort | 44.8 | 19.8 | 46.3 | 22.2 | 54.2 | 22.2 |
+| string | 46.2 | 14.0 | 46.3 | 18.3 | 46.3 | 18.3 |
+| vec3 | 13.1 | 6.6 | 18.3 | 14.2 | 18.2 | 14.2 |
+| virtual | 20.8 | 6.8 | 30.3 | 14.3 | 30.3 | 14.2 |
+
+In short:
+
+- **Size is the cost again.** r++ grew by 13% (1,174 to 1,326 KiB); `rxx/` has 3,254 more
+  lines and is now at 24,977, just below its ceiling of 25,000. rcc grew by 24 lines.
+- Compile speed, against the version before in interleaved runs: rcc the same, r++ 0 to 4%
+  slower on library headers.
+- Output speed did not change by more than the noise.
+
 # After the language versions (C89 to C23, C++98 to C++23)
 
 Measured with g++ 16.2 and clang 22.1. The machine was busier than for the last

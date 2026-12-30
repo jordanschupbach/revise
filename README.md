@@ -1,7 +1,7 @@
 # revise
 
 `rcc` is a small, fast, embeddable C compiler (C89 to C23), and `r++` a C++ compiler
-(C++98 to C++23) built on top of it; both are written in C99. They have their own preprocessor,
+(C++98 to C++26) built on top of it; both are written in C99. They have their own preprocessor,
 optimizer, assembler and linker, compile themselves, and each builds from one
 command with no dependencies:
 
@@ -43,9 +43,10 @@ C++ and `.c` files as C, also together in one command.
 | `-LDIR`, `-lNAME`, `-shared`, `-static`, `-pie`, `-rdynamic`, `-nostdlib`, `-Wl,...` | linker |
 | `-fPIC`, `-funsigned-char`, `-g` | code; `-g` keeps the symbol table, there is no line information |
 | `-std=` | `c89`, `c95` (`iso9899:199409`), `c99`, `c11`, `c17`, `c23`, or `gnu89` and so on; `gnu17` is the default. `-ansi` is `c89` |
-| `-std=`, `r++` only | `c++98`, `c++03`, `c++11`, `c++14`, `c++17`, `c++20`, `c++23`, or `gnu++98` and so on; `gnu++17` is the default |
+| `-std=`, `r++` only | `c++98`, `c++03`, `c++11`, `c++14`, `c++17`, `c++20`, `c++23`, `c++26`, or `gnu++98` and so on; `gnu++17` is the default |
 | `-x c`, `-x c++`, `-x none` | language of the files after it, whatever their names |
 | `-fno-exceptions`, `-stdlib=libc++`, `-Wno-narrowing` | `r++` only: no clean-up code for exceptions, LLVM's library instead of libstdc++, allow narrowing in braces |
+| `-fcontract-evaluation-semantic=` | `r++` only: what C++26 contracts do: `ignore`, `observe`, `enforce` (default) or `quick_enforce` |
 | `-MD`, `-MMD`, `-MF FILE`, `-MT NAME` | makefile fragment with the headers used |
 | `-w`, `-Wall`, `-Werror` | warnings |
 | `--target=` | `x86_64-linux`, `aarch64-linux`, `aarch64-macos`, `x86_64-windows` |
@@ -156,6 +157,10 @@ What nests too deeply is an error. The limit suits a thread with 8 MiB of stack,
 
 - C++23: characters by name (`\N{...}`), whose table would add hundreds of KiB, and the
   optional types of `<stdfloat>`.
+- C++26: some corners of reflection, such as reflections of local variables and structured
+  bindings, and some wrong uses of it that should be errors. The library is the installed
+  one: `<meta>` is built in, other new headers are there if libstdc++ or libc++ has them,
+  except `<simd>`, which needs vector types with libstdc++.
 - C++98: `export` in front of templates is ignored, with a warning.
 - Some wrong programs compile: errors in functions that are never used, and some
   wrong uses of `consteval` functions and friends.

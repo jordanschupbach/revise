@@ -4,9 +4,24 @@
 
 /* ---- attributes ---- */
 
+/* Whose attributes follow: 1 those of GCC and similar compilers, 2 others. */
+static int RCC_xattrns(RCC_State *S) {
+    const char *s = S->tok.k == RCC_T_ID ? S->tok.u.id->name : "";
+    RCC_next(S);
+    return !strcmp(s, "gnu") || !strcmp(s, "__gnu__") || !strcmp(s, "clang") || !strcmp(s, "_Clang") || !strcmp(s, "msvc") ? 1 : 2;
+}
+
+static int RCC_xknownattr(RCC_State *S, int ns) {
+    static const char *const v[] = {"noreturn", "deprecated", "nodiscard", "maybe_unused", "fallthrough", "likely", "unlikely", "no_unique_address", "assume", "carries_dependency", "indeterminate"};
+    int i;
+    if (S->tok.k != RCC_T_ID) return ns == 1 && S->tok.k >= RCC_T_KW;
+    for (i = ns ? (int)(sizeof v / sizeof *v) : 0; i < (int)(sizeof v / sizeof *v); i++) if (strstr(S->tok.u.id->name, v[i])) return 1;
+    return ns == 1;
+}
+
 static int RCC_xattrs(RCC_State *S, RCC_Decl *a) {
     RCC_Decl none;
-    int fl = 0;
+    int fl = 0, use = 0;
     if (!a) { memset(&none, 0, sizeof none); a = &none; }
     for (;;) {
         switch (S->tok.k) {
@@ -18,9 +33,27 @@ static int RCC_xattrs(RCC_State *S, RCC_Decl *a) {
               RCC_next(S);
               if (S->tok.k == RCC_K_using) RCC_XSINCE(S->tok.loc, 2017, "'using' in an attribute");
               while (S->tok.k != ']') {
+                  int ns = use;
                   if (RCC_accept(S, ',') || RCC_accept(S, RCC_T_ELLIPSIS)) continue;
-                  if (RCC_accept(S, RCC_K_using)) { RCC_next(S); RCC_expect(S, ':'); continue; }
-                  if (RCC_LA(S, 1) == RCC_T_SCOPE) { RCC_next(S); RCC_next(S); }
+                  if (S->tok.k == '=') { /* an annotation: read again when it is asked for */
+                      RCC_XSINCE(S->tok.loc, 2026, "an annotation");
+                      RCC_next(S);
+                      RCC_xpushfn(S);
+                      RCC_xevalfn(S);
+                      { RCC_Targ g; RCC_Node *n = RCC_xassigncond(S);
+                        if (!RCC_xisdep(n) && !RCC_xconstant(S, n, NULL, &g)) RCC_error(S, n->loc, "an annotation needs a constant%s%s", S->x->why ? ": " : "", S->x->why ? S->x->why : ""); }
+                      RCC_xdropfn(S);
+                      RCC_xpopfn(S);
+                      continue;
+                  }
+                  if (RCC_accept(S, RCC_K_using)) { use = RCC_xattrns(S); RCC_expect(S, ':'); continue; }
+                  if (RCC_LA(S, 1) == RCC_T_SCOPE) { ns = RCC_xattrns(S); RCC_next(S); }
+                  if (!RCC_xknownattr(S, ns)) { /* ignored */
+                      RCC_next(S);
+                      if (S->tok.k == '(') RCC_xskip(S);
+                      if (S->tok.k != ',' && S->tok.k != ']' && S->tok.k != RCC_T_ELLIPSIS) RCC_error(S, S->tok.loc, "invalid attribute");
+                      continue;
+                  }
                   if (S->tok.k == RCC_T_ID && strstr(S->tok.u.id->name, "no_unique_address")) a->nua = 1;
                   fl |= RCC_attr1(S, a);
               }
@@ -28,14 +61,21 @@ static int RCC_xattrs(RCC_State *S, RCC_Decl *a) {
             break;
         case RCC_K___attribute__: case RCC_K___declspec: case RCC_K_asm: fl |= RCC_attrs(S, a); break;
         case RCC_K__Alignas: {
-            int al;
+            int al, i = 0, m, old = S->x->c.pidx;
+            RCC_Tok *st, *e;
             RCC_next(S);
             RCC_expect(S, '(');
-            if (RCC_xistype(S)) { RCC_Type *t = RCC_xtypeid(S); al = t->dep || !RCC_xcompletety(S, t) ? 1 : RCC_alignof(S, t); }
-            else al = (int)RCC_xconstexpr(S);
+            st = RCC_POS(S);
+            m = RCC_xexpand(S, &e);
+            for (; i < (m < 0 ? 1 : m); i++) {
+                if (m >= 0) { RCC_xseek(S, st); S->x->c.pidx = i; }
+                if (RCC_xistype(S)) { RCC_Type *t = RCC_xtypeid(S); al = t->dep || !RCC_xcompletety(S, t) ? 1 : RCC_alignof(S, t); }
+                else al = (int)RCC_xconstexpr(S);
+                if (al > a->align) a->align = al;
+            }
+            if (m >= 0) { S->x->c.pidx = old; RCC_xseek(S, e); }
             RCC_accept(S, RCC_T_ELLIPSIS);
             RCC_expect(S, ')');
-            if (al > a->align) a->align = al;
             break;
         }
         default: return fl;
@@ -66,8 +106,8 @@ static RCC_Type *RCC_xenumspec(RCC_State *S) {
     RCC_Decl a, *d = NULL, *e;
     RCC_Type *t = NULL, *under = NULL, *vt;
     RCC_Id id;
-    RCC_Scp *es = NULL;
-    int scoped = 0, def;
+    RCC_Scp *es = NULL, *in = S->x->c.sc;
+    int scoped = 0, def, acc = 0;
     int64_t v = 0, lo = 0, hi = 0;
     RCC_Decl *list = NULL;
     uint32_t loc;
@@ -116,6 +156,8 @@ static RCC_Type *RCC_xenumspec(RCC_State *S) {
     if (d->defined) RCC_xredef(S, loc, id.y ? id.y->name : "enum");
     es = d->ns;
     vt = under ? under : RCC_INT_T(S);
+    if (id.qual) S->x->c.sc = d->sc;
+    if (id.qual && d->sc->cls) { acc = d->sc->cls->curacc; d->sc->cls->curacc = d->acc; }
     RCC_next(S);
     while (S->tok.k != '}') {
         if (S->tok.k != RCC_T_ID) RCC_error(S, S->tok.loc, "expected an enumerator name");
@@ -145,11 +187,13 @@ static RCC_Type *RCC_xenumspec(RCC_State *S) {
         else e->sc = es;
         if (v < lo) lo = v;
         if (v > hi) hi = v;
-        v++;
+        v = (int64_t)((uint64_t)v + 1);
         if (!RCC_accept(S, ',')) break;
         if (S->tok.k == '}') RCC_since(S, S->tok.loc, 9999, 2011, 1, "a comma after the last enumerator");
     }
     for (e = list; e; e = e->next) e->ty = t;
+    S->x->c.sc = in;
+    if (id.qual && d->sc->cls) d->sc->cls->curacc = acc;
     RCC_expect(S, '}');
     d->defined = 1;
     if ((fl | RCC_xattrs(S, NULL)) & RCC_A_PACKED && !t->fixed) { /* the smallest type that fits */
@@ -167,22 +211,34 @@ static RCC_Type *RCC_xdecltypespec(RCC_State *S) {
     RCC_Type *t;
     int un = S->x->c.uneval, th = S->x->c.throws, vc, gt = S->x->c.nogt;
     RCC_Tok *p;
+    const RCC_Tok *dend;
+    const RCC_Decl *var = NULL;
     RCC_next(S);
     RCC_expect(S, '(');
-    if (S->tok.k == RCC_K_auto) { RCC_XSINCE(S->tok.loc, 2014, "decltype(auto)"); RCC_next(S); RCC_expect(S, ')'); return S->x->t_dauto; }
+    if (S->tok.k == RCC_K_auto && RCC_LA(S, 1) == ')') { RCC_XSINCE(S->tok.loc, 2014, "decltype(auto)"); RCC_next(S); RCC_expect(S, ')'); return S->x->t_dauto; }
     p = RCC_POS(S);
+    dend = S->x->dend;
+    S->x->dend = p + p[-1].len - 1; /* the result of a call just before it may have an incomplete type */
     S->x->c.uneval = 1;
     S->x->c.nogt = 0;
-    if ((p->k == RCC_T_ID || p->k == RCC_T_SCOPE) && !S->x->c.dep) { /* a name alone: its declared type */
+    if ((p->k == RCC_T_ID || p->k == RCC_T_SCOPE || (p->k == '[' && p[1].k == ':')) && !S->x->c.dep) { /* a name alone: its declared type */
         RCC_Id id;
-        if (RCC_xid(S, &id, 0, NULL, NULL) && S->tok.k == ')' && !id.ty && !id.dep && id.l.d && (id.l.d->kind == RCC_D_LOCAL || id.l.d->kind == RCC_D_VAR || id.l.d->kind == RCC_D_FIELD || (id.l.d->kind == RCC_D_BIND && id.l.d->val < 0)) && id.l.d->ty && id.l.d->ty->xk != RCC_XK_AUTO) {
+        if (RCC_xid(S, &id, 0, NULL, NULL) && S->tok.k == ')' && !id.ty && !id.dep && id.l.d && (id.l.d->kind == RCC_D_LOCAL || id.l.d->kind == RCC_D_VAR || id.l.d->kind == RCC_D_FIELD || id.l.d->kind == RCC_D_BIND) && id.l.d->ty && id.l.d->ty->xk != RCC_XK_AUTO) {
             t = id.l.d->ty;
             goto done;
         }
+        if (S->tok.k == ')' && !id.ty && !id.dep && id.l.d && id.l.d->kind == RCC_D_VAL && !id.l.d->building && RCC_xisclass(id.l.d->ty)) { /* a template parameter is not const */
+            t = id.l.d->ty;
+            goto done;
+        }
+        if (S->tok.k == ')' && !id.ty && !id.dep && id.l.d && id.l.d->kind == RCC_D_VAR) var = id.l.d; /* of type auto: known soon */
         RCC_xseek(S, p);
     }
     n = RCC_xexpr(S);
-    if (RCC_xisdep(n)) {
+    S->x->dend = dend;
+    if (!var && p->k == RCC_T_ID && RCC_POS(S) == p + 1 && n->op == RCC_N_VAR && n->u.d->kind == RCC_D_VAR) var = n->u.d;
+    if (var && var->ty && !RCC_xhasauto(var->ty) && !RCC_xisdep(n)) { t = var->ty; goto done; }
+    if (n->op == RCC_N_XOVL ? RCC_OVL(n)->hasargs && RCC_xdepargs(RCC_OVL(n)->args, RCC_OVL(n)->nargs) : RCC_xisdep(n)) {
         RCC_Type k = RCC_xkey(RCC_DEPENDENT);
         k.xk = RCC_XK_DEP;
         k.dep = 1;
@@ -193,6 +249,15 @@ static RCC_Type *RCC_xdecltypespec(RCC_State *S) {
     if (p->k == '(' && n->op != RCC_N_XOVL) n = RCC_xascaptured(S, n);
     if (n->op == RCC_N_XOVL) { int amp = n->paren == 2; n = RCC_xrval(S, n); if (!amp && n->op == RCC_N_ADDR) n = n->a; }
     t = n->ty;
+    if (RCC_POS(S)[-1].k == RCC_T_ID && (RCC_POS(S)[-2].k == '.' || RCC_POS(S)[-2].k == RCC_T_ARROW)) { /* a static member, by way of an object */
+        const RCC_Node *q = n;
+        while (q->op == RCC_N_COMMA && !q->paren) q = q->b;
+        if (q->op == RCC_N_VAR && !q->paren && q->u.d->kind == RCC_D_VAR && q->u.d->sc && q->u.d->sc->kind == RCC_S_CLASS) {
+            RCC_Tok *e = p;
+            while (e && e < RCC_POS(S) - 1 && (e->k == RCC_T_ID || e->k == '.' || e->k == RCC_T_ARROW || e->k == RCC_T_SCOPE || e->k == '(' || e->k == '<')) e = e->k == '<' ? RCC_xangle(e) : e + (e->k == '(' ? e->len + 1 : 1);
+            if (e == RCC_POS(S) - 1) { t = q->u.d->ty; goto done; }
+        }
+    }
     if (p->k != '(' && n->op == RCC_N_MEMBER && !n->paren) { t = n->u.fld->ty; goto done; }
     if (p->k != '(' && n->op == RCC_N_DEREF && n->a->op == RCC_N_MEMBER && n->a->u.fld->ty->ref && !n->paren) { t = n->a->u.fld->ty; goto done; }
     vc = RCC_xvc(n);
@@ -200,6 +265,7 @@ static RCC_Type *RCC_xdecltypespec(RCC_State *S) {
     else if (vc) t = RCC_xref(S, t, vc);
     else if (!RCC_xisclass(t)) t = t->uq;
 done:
+    S->x->dend = dend;
     S->x->c.uneval = (uint8_t)un;
     S->x->c.throws = th;
     S->x->c.nogt = (uint8_t)gt;
@@ -276,8 +342,8 @@ static RCC_Type *RCC_xdeclspec(RCC_State *S, RCC_Decl *a) {
             RCC_next(S);
             RCC_expect(S, '(');
             S->x->c.uneval = 1;
-            if (RCC_xistype(S)) t = RCC_xtypeid(S);
-            else { RCC_Node *n = RCC_xexpr(S); t = n->op == RCC_N_XOVL ? RCC_xrval(S, n)->ty->base : n->ty; }
+            t = NULL;
+            if (!(RCC_xistype(S) && RCC_xtrytype(S, ')', &t))) { RCC_Node *n = RCC_xexpr(S); t = n->op == RCC_N_XOVL ? RCC_xrval(S, n)->ty->base : n->ty; }
             S->x->c.uneval = (uint8_t)un;
             RCC_expect(S, ')');
             continue;
@@ -295,7 +361,7 @@ static RCC_Type *RCC_xdeclspec(RCC_State *S, RCC_Decl *a) {
         case RCC_K__Thread_local: if (!a) goto done; a->tls = 1; break;
         case RCC_K_inline: if (!a) goto done; a->is_inline = 1; break;
         case RCC_K_virtual: if (!a) goto done; a->virt = 1; break;
-        case RCC_K_explicit: if (!a) goto done; a->expl = 1; if (RCC_LA(S, 1) == '(') { RCC_XSINCE(S->tok.loc, 2020, "'explicit' with a condition"); RCC_next(S); RCC_next(S); a->expl = RCC_xconstexpr(S) != 0 && !S->x->cdep; if (S->tok.k != ')') RCC_expect(S, ')'); } break;
+        case RCC_K_explicit: if (!a) goto done; a->expl = 1; if (RCC_LA(S, 1) == '(') { RCC_XSINCE(S->tok.loc, 2020, "'explicit' with a condition"); RCC_next(S); RCC_next(S); a->expl = RCC_xconstcond(S) && !S->x->cdep; if (S->tok.k != ')') RCC_expect(S, ')'); } break;
         case RCC_K_friend: if (!a) goto done; a->isfriend = 1; break;
         case RCC_K_mutable: if (!a) goto done; a->mut = 1; break;
         case RCC_K_constexpr: if (!a) goto done; a->cexpr = 1; break;
@@ -303,7 +369,8 @@ static RCC_Type *RCC_xdeclspec(RCC_State *S, RCC_Decl *a) {
         case RCC_K_constinit: if (!a) goto done; a->imm = 1; break;
         case RCC_K___builtin_va_list: t = S->t_valist; break;
         case RCC_K___attribute__: case RCC_K___declspec: case RCC_K__Alignas: RCC_xattrs(S, a); continue;
-        case '[': if (RCC_LA(S, 1) != '[' || t) goto done; RCC_xattrs(S, a); continue;
+        case RCC_K_template: if (RCC_LA(S, 1) != '[') goto done; /* fall through */
+        case '[': if (RCC_LA(S, 1) == ':' || k != '[') { if (t || sign || lng || shrt) goto done; goto name; } if (RCC_LA(S, 1) != '[' || t) goto done; RCC_xattrs(S, a); continue;
         case RCC_K_typename:
             if (t) goto done;
             RCC_next(S);
@@ -386,7 +453,9 @@ static int RCC_xparampack(RCC_State *S, RCC_Tok **end) {
     if (!dots) return -1;
     *end = e;
     if (gen) for (q = p; q < eq; q++) if (q->k == RCC_K_auto) return S->x->la.a[S->x->la.at].n;
-    return RCC_xpackn(S, p, eq);
+    if (q[1].k != RCC_T_ID) return RCC_xpackn(S, p, eq);
+    dots = RCC_xpackn(S, p, q); /* without the name that is declared, which may be that of an outer pack */
+    return dots >= 0 ? dots : RCC_xpackn(S, q + 2, eq);
 }
 
 /* Does the declarator at p end in a trailing return type? */
@@ -468,6 +537,11 @@ static void RCC_xparams(RCC_State *S, RCC_Dcl *dc, int *variadic) {
                 y = p->name;
                 p->name = NULL;
                 p->pack = 0;
+                if (p->ty->dep) { /* does the element stand for a pack itself? */
+                    RCC_Tok *q;
+                    RCC_Decl *o;
+                    for (q = st; q < e && q->k != RCC_T_ELLIPSIS; q++) if ((o = RCC_xpackat(S, q, st)) != NULL && i < o->nelem && o->elems[i]->isref) p->pack = 1;
+                }
                 p->d = d->elems[i] = RCC_newdecl(S, RCC_D_LOCAL, NULL, p->ty);
                 p->d->lc = S->x->c.lc;
                 p->d->leaffn = S->fnid;
@@ -510,19 +584,20 @@ static void RCC_xparams(RCC_State *S, RCC_Dcl *dc, int *variadic) {
 }
 
 /* Could the '(' here start the parameters of a function, rather than an initializer? */
-static int RCC_xisparams(RCC_State *S, int qual) {
+static int RCC_xisparams(RCC_State *S, const RCC_Id *id) {
     RCC_Tok *p = RCC_POS(S);
+    int qual = id->qual;
     RCC_Decl *d;
     RCC_Soft s;
     volatile int ok = 0;
     RCC_La la = S->x->la;
     if (p[1].k == ')' || p[1].k == RCC_T_ELLIPSIS || (p[1].k == RCC_K_this && (p[2].k == RCC_T_ID || p[2].k == RCC_T_SCOPE || p[2].k >= RCC_T_KW))) return 1;
-    if (!S->x->c.local && S->x->c.sc->kind == RCC_S_CLASS && !qual) return 1;
+    if (!S->x->c.local && ((S->x->c.sc->kind == RCC_S_CLASS && !qual) || (S->std >= 2020 && qual && id->l.in && id->l.fn))) return 1;
     if (p[1].k == RCC_T_ID && (d = RCC_xlocal(S, p[1].u.id)) != NULL && d->kind == RCC_D_PACK && !d->tmplt) return 0;
     RCC_next(S);
     if (p[1].k == RCC_T_ID && p[2].k == RCC_T_ELLIPSIS && p[1].u.id->decl && p[1].u.id->decl->kind == RCC_D_PACK && p[1].u.id->decl->val) { RCC_xseek(S, p); return 0; }
     { RCC_Tok *e; if (RCC_xparampack(S, &e) >= 0) { RCC_xseek(S, p); return e[-1].k != RCC_T_ELLIPSIS || e[-2].k != ')'; } } /* f(args)... is not a parameter */
-    if (RCC_xistype(S) || S->tok.k == '[') {
+    if (RCC_xistype(S) || (S->tok.k == '[' && RCC_LA(S, 1) == '[')) {
         if (S->x->c.dep) ok = 1;
         else if (RCC_TRY(S, s)) {
             int pk;
@@ -547,7 +622,7 @@ static int RCC_xisparams(RCC_State *S, int qual) {
 
 /* What may follow a declarator name: parameters and array bounds. */
 static RCC_Type *RCC_xsuffix(RCC_State *S, RCC_Type *t, RCC_Dcl *dc, RCC_Decl *a, int top) {
-    if (S->tok.k == '(' && dc->id.sp != 201 && (!top || !dc->id.y || dc->id.sp || (S->x->lamparm && dc->id.y == S->x->y_call) || RCC_xisparams(S, dc->id.qual))) {
+    if (S->tok.k == '(' && dc->id.sp != 201 && (!top || !dc->id.y || dc->id.sp || (S->x->lamparm && dc->id.y == S->x->y_call) || RCC_xisparams(S, &dc->id))) {
         int variadic, fq = 0, noexc = 0, base = S->nscope;
         RCC_Dcl in, *d = top ? dc : &in;
         RCC_Cx save = S->x->c;
@@ -579,7 +654,7 @@ static RCC_Type *RCC_xsuffix(RCC_State *S, RCC_Type *t, RCC_Dcl *dc, RCC_Decl *a
             else if (S->tok.k != RCC_K_constexpr || !S->x->lamparm) break;
         }
         if (top && dc->xobj && a) a->is_static = 1;
-        if (top && dc->member && !(a && (a->is_static || a->isfriend)) && sc->kind == RCC_S_CLASS) S->x->c.thisty = RCC_xqual(S, sc->cls->ty, fq & 3);
+        if (top && dc->member && sc->kind == RCC_S_CLASS) S->x->c.thisty = a && (a->is_static || a->isfriend) ? NULL : RCC_xqual(S, sc->cls->ty, fq & 3);
         RCC_xattrs(S, a);
         if (S->tok.k == RCC_K_noexcept) {
             RCC_next(S);
@@ -624,6 +699,7 @@ static RCC_Type *RCC_xsuffix(RCC_State *S, RCC_Type *t, RCC_Dcl *dc, RCC_Decl *a
                 else if (S->tok.u.id == S->x->y_final) dc->final_ = 1;
                 else break;
             }
+            if (RCC_xconhere(S, RCC_POS(S))) { dc->con = RCC_POS(S); RCC_xconskip(S); }
             dc->nx = nx;
         }
         RCC_xpoplctx(S, stk);
@@ -659,6 +735,7 @@ static RCC_Type *RCC_xsuffix(RCC_State *S, RCC_Type *t, RCC_Dcl *dc, RCC_Decl *a
             if (len < -1 || (len == -1 && !dep)) RCC_error(S, loc, "array size is negative");
         }
         RCC_expect(S, ']');
+        if (S->tok.k == '[' && RCC_LA(S, 1) == '[') RCC_xattrs(S, a);
         if (S->tok.k != '(') t = RCC_xsuffix(S, t, dc, a, 0); /* int a[](1, 2) */
         if (t->ref || t->kind == RCC_VOID || (t->kind == RCC_FUNC && !t->dep)) RCC_error(S, loc, "array of an invalid element type");
         return RCC_xarray(S, t, len, dep);
@@ -712,7 +789,7 @@ static RCC_Type *RCC_xptrops(RCC_State *S, RCC_Type *t, RCC_Decl *a) {
         for (;;) {
             if (RCC_accept(S, RCC_K_const)) q |= RCC_CONST;
             else if (RCC_accept(S, RCC_K_volatile)) q |= RCC_VOLATILE;
-            else if (S->tok.k == RCC_K___attribute__) RCC_xattrs(S, a);
+            else if (S->tok.k == RCC_K___attribute__ || (S->tok.k == '[' && RCC_LA(S, 1) == '[')) RCC_xattrs(S, a);
             else if (!RCC_accept(S, RCC_K_restrict)) break;
         }
         if (q) t = RCC_xqual(S, t, q);
@@ -764,7 +841,7 @@ static void RCC_xdeclarator1(RCC_State *S, RCC_Type *t, RCC_Dcl *dc, RCC_Decl *a
         }
     }
     dc->loc = S->tok.loc;
-    if (k == RCC_T_ID && trail && (S->tok.u.id == S->x->y_override || S->tok.u.id == S->x->y_final)) k = 0; /* -> int override */
+    if (k == RCC_T_ID && trail && (S->tok.u.id == S->x->y_override || S->tok.u.id == S->x->y_final || RCC_xconhere(S, RCC_POS(S)))) k = 0; /* -> int override */
     if (k == RCC_T_ID && RCC_LA(S, 1) != RCC_T_SCOPE && RCC_LA(S, 1) != '<') {
         dc->id.y = S->tok.u.id;
         dc->id.loc = S->tok.loc;
@@ -843,6 +920,7 @@ static RCC_Type *RCC_xnewtypeid(RCC_State *S, RCC_Node **cnt) {
         *cnt = RCC_xexpr(S);
         S->x->c.nogt = (uint8_t)gt;
         RCC_expect(S, ']');
+        RCC_xattrs(S, NULL);
     }
     memset(&dc, 0, sizeof dc);
     dc.id.sp = 201; /* only array bounds */
@@ -888,7 +966,7 @@ static RCC_Type *RCC_xautotype(RCC_State *S, RCC_Type *t, RCC_Node *n, uint32_t 
         if (n->op == RCC_N_XOVL) n = RCC_xrval(S, n);
         vc = RCC_xvc(n);
         if (!n->paren && n->op == RCC_N_VAR) return n->u.d->ty;
-        if (!n->paren && n->op == RCC_N_DEREF && n->sub2 == 1 && n->a->op == RCC_N_VAR && n->a->u.d->ty->ref) return n->a->u.d->ty;
+        if (!n->paren && n->op == RCC_N_DEREF && n->sub2 == 1 && n->a->op == RCC_N_VAR && n->a->u.d->ty->ref) return n->a->u.d->kind == RCC_D_LOCAL && n->a->u.d->bind ? n->a->u.d->bind->ty : n->a->u.d->ty;
         if (!n->paren && n->op == RCC_N_MEMBER) return n->u.fld->ty;
         return vc ? RCC_xref(S, n->ty, vc) : RCC_xisclass(n->ty) ? n->ty : n->ty->uq;
     }
@@ -899,7 +977,7 @@ static RCC_Type *RCC_xautotype(RCC_State *S, RCC_Type *t, RCC_Node *n, uint32_t 
         if (!RCC_xlookin(S, S->x->std, RCC_intern(S, "initializer_list"), &l) || !l.tag) RCC_error(S, loc, "std::initializer_list is not declared");
         v->k = RCC_A_TYPE;
         v->ty = RCC_xdecayty(S, RCC_xrval(S, n->b)->ty);
-        return RCC_xsubstauto(S, t, RCC_xspecialize(S, l.tag, v, 1, loc));
+        return RCC_xsubstauto(S, t, S->x->autogot = RCC_xspecialize(S, l.tag, v, 1, loc));
     }
     if (n->op == RCC_N_XOVL) { n = RCC_xrval(S, n); if (t->ref) n = n->a; }
     a = n->ty;
@@ -916,7 +994,7 @@ static RCC_Type *RCC_xautotype(RCC_State *S, RCC_Type *t, RCC_Node *n, uint32_t 
     memset(&g, 0, sizeof g);
     if (a->kind == RCC_VOID) RCC_error(S, loc, "variable has type void");
     if (!RCC_xunify(S, p, a, &g, 1) || !g.k) RCC_error(S, loc, "cannot deduce '%s' from '%s'", RCC_xtystr(S, t), RCC_xtystr(S, n->ty));
-    return RCC_xsubstauto(S, t, g.ty);
+    return RCC_xsubstauto(S, t, S->x->autogot = g.ty);
 }
 
 /* ---- functions ---- */
@@ -933,7 +1011,7 @@ static int RCC_xsamesig(const RCC_Type *a, const RCC_Type *b, int fq) {
 static void RCC_xfillfn(RCC_State *S, RCC_Decl *d, RCC_Dcl *dc, const RCC_Decl *a) {
     RCC_Field *p, *q;
     (void)S;
-    if (!d->parms || (dc->parms && !d->btok)) {
+    if (!d->parms || ((dc->parms || dc->npacks) && !d->btok)) {
         RCC_Field *th = d->meth && d->parms ? d->parms : NULL;
         for (p = dc->parms, q = th ? th->next : d->parms; p && q; p = p->next, q = q->next) if (!p->def) p->def = q->def, p->npack = q->npack;
         if (th) th->next = dc->parms;
@@ -942,6 +1020,12 @@ static void RCC_xfillfn(RCC_State *S, RCC_Decl *d, RCC_Dcl *dc, const RCC_Decl *
     } else for (p = dc->parms, q = d->meth ? d->parms->next : d->parms; p && q; p = p->next, q = q->next) if (p->def && !q->def) q->def = p->def;
     if (dc->nx) d->nxtok = dc->nx;
     if (dc->req) d->reqtok = dc->req;
+    if (dc->con) {
+        if (d->loc != dc->loc && !S->x->expl && !(d->sc->cls && d->sc->cls->intmpl) && !RCC_xsamepre(S, d->contok, dc->con)) RCC_error(S, dc->loc, "'%s' was declared with other contracts, or with none", RCC_xdeclstr(S, d));
+        if (d->virt || a->virt || dc->ovr) RCC_error(S, dc->loc, "contracts on a virtual function");
+        d->contok = dc->con;
+        d->conparms = dc->parms;
+    }
     if (dc->xobj && !d->sc->cls) RCC_error(S, dc->loc, "'this' in front of a parameter of a function that is not a member");
     if (dc->xobj) d->xobj = 1;
     else if (d->stat && (d->name == S->x->y_call || d->name == S->x->y_index) && !d->sc->cls->lambda) RCC_XSINCE(dc->loc, 2023, "a static operator () or []");
@@ -1011,10 +1095,12 @@ static RCC_Decl *RCC_xdeclfn(RCC_State *S, RCC_Scp *sc, RCC_Dcl *dc, RCC_Decl *a
             if (S->x->expl && c && c->intmpl && dc->id.qual && d->oml < 2) { /* template<> void A<int>::f(): the general body no longer counts, and it may be defined elsewhere */
                 d->oml = 1;
                 d->btok = NULL;
-                d->nxtok = NULL;
+                d->nxtok = d->contok = NULL;
                 d->defined &= ~1;
                 d->is_inline = d->dflt = d->del = 0;
             }
+            RCC_xagain(S, d, d->loc, d->parms);
+            RCC_xagain(S, d, dc->loc, dc->parms);
             RCC_xfillfn(S, d, dc, a);
             if (d->implicit == 2 && visible) d->implicit = 0;
             return d;
@@ -1034,6 +1120,7 @@ static RCC_Decl *RCC_xdeclfn(RCC_State *S, RCC_Scp *sc, RCC_Dcl *dc, RCC_Decl *a
     { RCC_Scp *s; for (s = sc; s; s = s->up) if (s->anon) d->is_static = 1; }
     if (RCC_xhasauto(dc->ty->base)) { if (!c || !c->lambda) RCC_XSINCE(dc->loc, 2014, "a function whose return type is deduced"); d->autoret = 1; }
     RCC_xfillfn(S, d, dc, a);
+    if (!c || d->loc != c->d->loc) RCC_xonlyct(S, d, d->ty, d->loc); /* not for implicit ones */
     if (visible) RCC_xaddname(S, sc, d, dc->id.y);
     else { d->implicit = 2; }
     return d;
@@ -1069,7 +1156,21 @@ static int RCC_xfnrest(RCC_State *S, RCC_Decl *d) {
         if (S->tok.k == RCC_K_default || S->tok.k == RCC_K_delete) RCC_XSINCE(S->tok.loc, 2011, "a defaulted or deleted function");
         if (S->tok.k == RCC_K_default && d->name && RCC_xcmpop(S, d->name)) { RCC_XSINCE(S->tok.loc, 2020, "a defaulted comparison"); d->ck = RCC_CK_CMP; }
         if (S->tok.k == RCC_K_default) { d->dflt = 1; d->defined |= 1; RCC_next(S); }
-        else if (S->tok.k == RCC_K_delete) { d->del = 1; d->defined |= 1; RCC_next(S); }
+        else if (S->tok.k == RCC_K_delete) {
+            d->del = 1;
+            d->defined |= 1;
+            RCC_next(S);
+            if (S->tok.k == '(') { /* = delete("reason") */
+                RCC_Type *t;
+                int64_t n;
+                RCC_XSINCE(S->tok.loc, 2026, "a reason for '= delete'");
+                RCC_next(S);
+                RCC_xplainstr(S);
+                d->section = RCC_strlit(S, &t, &n);
+                d->section = RCC_strn(S, d->section, strlen(d->section));
+                RCC_expect(S, ')');
+            }
+        }
         else if (S->tok.k == RCC_T_NUM) { d->pure = 1; RCC_next(S); }
         else RCC_error(S, S->tok.loc, "invalid function definition");
         return 0;
@@ -1175,7 +1276,7 @@ static RCC_Node *RCC_xparseinit(RCC_State *S, RCC_Type **t, uint32_t loc) {
         RCC_next(S);
         n = S->tok.k == '{' ? RCC_xbraces(S) : RCC_xassign(S);
         if (RCC_xisdep(n) && n->op != RCC_N_XOVL && n->op != RCC_N_XBRACE) return n;
-        if ((*t)->xk == RCC_XK_CTAD) *t = RCC_xqual(S, RCC_xctad(S, (*t)->td, n->op == RCC_N_XBRACE ? n->b : n, n->op == RCC_N_XBRACE, 0, loc), (*t)->quals);
+        if ((*t)->xk == RCC_XK_CTAD) *t = RCC_xqual(S, S->x->autogot = RCC_xctad(S, (*t)->td, n->op == RCC_N_XBRACE ? n->b : n, n->op == RCC_N_XBRACE, 0, loc), (*t)->quals);
         if (RCC_xhasauto(*t)) *t = RCC_xdeduceauto(S, *t, n, loc);
         if (n->op == RCC_N_XBRACE) n = RCC_xbraceinit(S, *t, n, RCC_I_LIST, loc);
         else if ((s = (*t)->ref ? NULL : RCC_xstrinit(S, RCC_xuq(S, *t), n)) != NULL) n = s;
@@ -1184,7 +1285,7 @@ static RCC_Node *RCC_xparseinit(RCC_State *S, RCC_Type **t, uint32_t loc) {
         uint32_t ploc = S->x->ploc, at = RCC_POS(S)[S->tok.len].loc;
         if (k == '{') { RCC_XSINCE(S->tok.loc, 2011, "braces around an initial value"); n = RCC_xbraces(S); }
         else { RCC_next(S); n = RCC_xarglist(S, ')'); }
-        if ((*t)->xk == RCC_XK_CTAD) *t = RCC_xqual(S, RCC_xctad(S, (*t)->td, k == '{' ? n->b : n, k == '{', RCC_I_DIRECT, loc), (*t)->quals);
+        if ((*t)->xk == RCC_XK_CTAD) *t = RCC_xqual(S, S->x->autogot = RCC_xctad(S, (*t)->td, k == '{' ? n->b : n, k == '{', RCC_I_DIRECT, loc), (*t)->quals);
         if (RCC_xhasauto(*t)) {
             RCC_Node *e = k == '{' ? n->b : n;
             if (!e || e->next) RCC_error(S, loc, "'auto' needs one initializer");
@@ -1200,6 +1301,7 @@ static RCC_Node *RCC_xparseinit(RCC_State *S, RCC_Type **t, uint32_t loc) {
         S->x->ploc = ploc;
     } else {
         if (RCC_xhasauto(*t) || (*t)->ref) RCC_error(S, loc, "declaration needs an initializer");
+        if ((*t)->xk == RCC_XK_INFO) return RCC_xvalueinit(S, RCC_xuq(S, *t), loc); /* the null reflection */
         { const RCC_Type *e = *t; while (e->kind == RCC_ARRAY) e = e->base; if (e->quals & RCC_CONST && !e->dep && !RCC_xisclass(e)) RCC_error(S, loc, "a constant needs an initializer"); }
         if ((*t)->xk == RCC_XK_CTAD) *t = RCC_xctad(S, (*t)->td, NULL, 0, RCC_I_DIRECT, loc);
         return RCC_xdefaultinit(S, RCC_xuq(S, *t), loc);
@@ -1256,6 +1358,7 @@ static void RCC_xvardecl(RCC_State *S, RCC_Dcl *dc, RCC_Decl *a) {
             if (d->kind != RCC_D_VAR) RCC_error(S, dc->loc, "'%s' is already declared as something else", dc->id.y->name);
         }
     }
+    if (d && d->loc) RCC_xagain(S, d, dc->loc, dc->parms);
     def = S->tok.k == '=' || S->tok.k == '(' || S->tok.k == '{' || !a->is_extern;
     if (!d) {
         d = RCC_xnewdecl(S, RCC_D_VAR, dc->id.y, t);
@@ -1285,6 +1388,7 @@ static void RCC_xvardecl(RCC_State *S, RCC_Dcl *dc, RCC_Decl *a) {
     d->defined |= 1;
     if (S->tok.k == '=' || S->tok.k == '(' || S->tok.k == '{') d->btok = RCC_POS(S);
     else if (!d->start) d->btok = NULL;
+    if (d->loc != dc->loc) RCC_xagain(S, d, d->loc, NULL);
     d->loc = dc->loc;
     if ((d->inlvar || (d->is_static && RCC_xcv(d->ty) & RCC_CONST && !RCC_xhasauto(d->ty) && !d->cexpr)) && !(d->defined & 2) && !RCC_xhasauto(d->ty) && !(d->ty->xk == RCC_XK_CTAD) && !(d->ty->kind == RCC_ARRAY && d->ty->len < 0) && !RCC_xisclass(d->ty)) {
         /* emitted when it is needed, unless making it may have effects: if it calls something */
@@ -1294,7 +1398,9 @@ static void RCC_xvardecl(RCC_State *S, RCC_Dcl *dc, RCC_Decl *a) {
         if (q == RCC_POS(S)) return;
         RCC_xseek(S, p);
     }
+    RCC_xonlyct(S, d, d->ty, d->loc);
     { RCC_Tok *here = RCC_POS(S), *e = RCC_xstaticvar(S, d); if (e && d->btok == here) RCC_xseek(S, e); else { RCC_xseek(S, here); RCC_xskipinit(S); } }
+    RCC_xonlyct(S, d, d->ty, d->loc);
     if (!d->is_static || d->defined & 2) { d->used = 1; RCC_xqueue(S, d); }
     else if (d->inst & 4 || d->cdyn) { d->used = 1; RCC_xqueue(S, d); } /* its initializer has effects */
 }
@@ -1563,6 +1669,56 @@ static void RCC_xusing(RCC_State *S) {
 
 /* ---- all together ---- */
 
+/* A string with a suffix, or as part of an expression? */
+static int RCC_xmsgexpr(const RCC_Tok *p) { while (p->k == RCC_T_STR) p++; return p->k != ')'; }
+
+/* A string that only the compiler reads, at the current token, has no prefix or number for a character. */
+static void RCC_xplainstr(RCC_State *S) {
+    const RCC_Tok *p;
+    int i;
+    if (S->tok.k != RCC_T_STR) RCC_error(S, S->tok.loc, "expected a string");
+    for (p = RCC_POS(S); S->std >= 2026 && p->k == RCC_T_STR; p++) {
+        if (*p->u.s != '"') RCC_error(S, p->loc, "this string cannot have a prefix");
+        for (i = 1; i < p->len - 1; i++) if (p->u.s[i] == '\\' && ((p->u.s[++i] >= '0' && p->u.s[i] <= '7') || p->u.s[i] == 'x' || p->u.s[i] == 'o')) RCC_error(S, p->loc, "this string cannot have a character given by number");
+    }
+}
+
+/* The message of a static assertion, from an object with size() and data(). */
+static const char *RCC_xmessage(RCC_State *S, int failed) {
+    RCC_Tok *st = RCC_POS(S), *e = NULL;
+    RCC_Buf b = {0};
+    RCC_Targ g;
+    int64_t i, n = 1;
+    char *s;
+    uint32_t loc = S->tok.loc;
+    memset(&g, 0, sizeof g);
+    for (i = -1; i < n; i++) { /* first the size, then each character */
+        RCC_Node *m, *v;
+        RCC_Type *t = i < 0 ? S->t_size : S->x->t_char;
+        RCC_xseek(S, st);
+        RCC_xpushfn(S);
+        RCC_xevalfn(S);
+        m = RCC_xassigncond(S);
+        e = RCC_POS(S);
+        if (RCC_xisdep(m)) n = -1;
+        else {
+            v = RCC_xisclass(m->ty) && RCC_xcomplete(S, m->ty) ? RCC_xcallmem(S, m, RCC_intern(S, i < 0 ? "size" : "data"), NULL, loc) : NULL;
+            if (!v) RCC_error(S, loc, "the message of a static assertion needs to be a string, or have size() and data()");
+            if (i >= 0) v = RCC_xsubscript(S, RCC_xconvert(S, v, RCC_xptr(S, RCC_xqual(S, t, RCC_CONST)), 0, "message"), RCC_num(S, S->t_size, i), loc);
+            v = RCC_xconvert(S, v, t, 0, "message");
+            if (failed && !RCC_xconstant(S, v, t, &g)) RCC_error(S, loc, "the message of the static assertion is not constant%s%s", S->x->why ? ": " : "", S->x->why ? S->x->why : "");
+            if (i < 0) n = failed ? g.v : 1;
+            else if (failed) { char c = (char)g.v; RCC_put(S, &b, &c, 1); }
+        }
+        RCC_xdropfn(S);
+        RCC_xpopfn(S);
+    }
+    RCC_xseek(S, e);
+    s = RCC_strn(S, b.p ? b.p : "", b.n);
+    free(b.p);
+    return s;
+}
+
 static void RCC_xstaticassert(RCC_State *S) {
     uint32_t loc = S->tok.loc;
     RCC_Type *e;
@@ -1580,7 +1736,9 @@ static void RCC_xstaticassert(RCC_State *S) {
     RCC_xdropfn(S);
     RCC_xpopfn(S);
     if (RCC_accept(S, ',')) {
-        char *s = RCC_strlit(S, &e, &len);
+        const char *s;
+        if (S->tok.k == RCC_T_STR && !(S->std >= 2026 && RCC_xmsgexpr(RCC_POS(S)))) { RCC_xplainstr(S); s = RCC_strlit(S, &e, &len); }
+        else { RCC_XSINCE(S->tok.loc, 2026, "a static assertion with a computed message"); s = RCC_xmessage(S, !g.v); }
         if (!g.v) RCC_error(S, loc, "static assertion failed: %s", s);
     } else RCC_XSINCE(loc, 2017, "a static assertion without a message");
     if (!g.v) RCC_error(S, loc, "static assertion failed");
@@ -1592,11 +1750,13 @@ static void RCC_xstaticassert(RCC_State *S) {
 static int RCC_xisbinding(const RCC_Tok *p) {
     int any = 0;
     for (;; p++) {
-        if (p->k == RCC_K_auto) any = 1;
+        if (p->k == '[' && p[1].k == '[') p += p->len;
+        else if ((p->k == RCC_K___attribute__ || p->k == RCC_K__Alignas) && p[1].k == '(') p += p[1].len + 1;
+        else if (p->k == RCC_K_auto) any = 1;
         else if (p->k == '&' || p->k == RCC_T_LAND) { if (!any) return 0; }
         else if (p->k != RCC_K_const && p->k != RCC_K_static && p->k != RCC_K_constexpr && p->k != RCC_K_volatile && p->k != RCC_K_inline && p->k != RCC_K__Thread_local && p->k != RCC_K_constinit) break;
     }
-    return any && p->k == '[' && p[1].k == RCC_T_ID;
+    return any && p->k == '[' && (p[1].k == RCC_T_ID || (p[1].k == RCC_T_ELLIPSIS && p[2].k == RCC_T_ID));
 }
 
 
@@ -1606,6 +1766,7 @@ static void RCC_xanonnames(RCC_State *S, const RCC_Cls *u, const RCC_Cls *in, RC
         if (f->name) {
             RCC_Decl *d = RCC_xnewdecl(S, RCC_D_BIND, f->name, f->ty);
             d->alt = v;
+            d->implicit = 1;
             d->fld = f;
             d->prim = RCC_xentry(S, u->sc, f->name, 0)->d;
             RCC_xdeclname1(S, d);
@@ -1632,13 +1793,32 @@ static void RCC_xanonvar(RCC_State *S, RCC_Cls *u, RCC_Decl *a) {
 }
 
 /* A declaration that begins with specifiers, in a namespace or block. */
+/* consteval { ... }: the block runs in the compiler, like the lambda expression in this. */
+static void RCC_xevalblock(RCC_State *S) {
+    RCC_Tok *at[2], *e;
+    RCC_Decl **m;
+    RCC_XSINCE(S->tok.loc, 2026, "'consteval { }'");
+    at[0] = RCC_POS(S) + 1;
+    e = at[1] = at[0] + at[0]->len + 1;
+    if (!S->x->c.dep) {
+        m = RCC_xmemo(S, at[0]);
+        if (!*m) { RCC_Decl *d = RCC_newdecl(S, RCC_D_SET, NULL, NULL); d->start = RCC_xmaketoks(S, "static_assert ( ( [ ] ( ) static consteval -> void @ ( ) , true ) ) ;", at, at[0]->loc); *RCC_xmemo(S, at[0]) = d; m = RCC_xmemo(S, at[0]); }
+        RCC_xseek(S, (*m)->start);
+        S->x->evalblk = 1;
+        S->x->inblk++;
+        RCC_xstaticassert(S);
+        S->x->inblk--;
+    }
+    RCC_xseek(S, e);
+}
+
 static void RCC_xsimpledecl(RCC_State *S) {
     RCC_Decl a, b;
     RCC_Dcl dc;
-    RCC_Type *base;
+    RCC_Type *base, *was = NULL;
     int first = 1, nacc = S->x->nacc;
     RCC_Tok *st = RCC_POS(S);
-    if (RCC_xisbinding(RCC_POS(S))) { RCC_XSINCE(S->tok.loc, 2017, "a structured binding"); RCC_xbindings(S); return; }
+    if (RCC_xisbinding(RCC_POS(S))) { RCC_XSINCE(S->tok.loc, 2017, "a structured binding"); RCC_xbindings(S, 0); return; }
     memset(&a, 0, sizeof a);
     RCC_xattrs(S, &a);
     if (S->tok.k == ';') { RCC_next(S); return; } /* only attributes */
@@ -1654,6 +1834,7 @@ static void RCC_xsimpledecl(RCC_State *S) {
     }
     for (;; first = 0) {
         b = a;
+        S->x->autogot = NULL;
         if (!first) S->x->c.defer = !S->x->c.local && !S->x->c.noacc && S->x->c.sc->kind == RCC_S_NS;
         RCC_xdeclarator(S, base, &dc, &b);
         RCC_xattrs(S, &b);
@@ -1679,6 +1860,10 @@ static void RCC_xsimpledecl(RCC_State *S) {
             { RCC_Look *l = RCC_alloc(S, &S->perm, sizeof *l); l->d = n->d; d->cbuf = (char *)(void *)l; }
             RCC_xbindlocal(S, d);
         } else RCC_xvardecl(S, &dc, &b);
+        if (base && (RCC_xhasauto(base) || base->xk == RCC_XK_CTAD) && dc.ty->kind != RCC_FUNC) { /* the same for all of them */
+            if (was && S->x->autogot && was != S->x->autogot) RCC_error(S, dc.loc, "'%s' stands for '%s' and '%s'", RCC_xtystr(S, base), RCC_xtystr(S, was), RCC_xtystr(S, S->x->autogot));
+            was = S->x->autogot;
+        }
         if (!RCC_accept(S, ',')) break;
     }
     RCC_expect(S, ';');
@@ -1693,6 +1878,7 @@ static void RCC_xdeclaration1(RCC_State *S) {
     switch (S->tok.k) {
     case ';': RCC_next(S); return;
     case RCC_K__Static_assert: RCC_xstaticassert(S); return;
+    case RCC_K_consteval: if (RCC_LA(S, 1) == '{') { RCC_xevalblock(S); return; } break;
     case RCC_K_namespace: RCC_xnamespace(S, 0); return;
     case RCC_K_using: RCC_xusing(S); return;
     case RCC_K_template: RCC_xtemplate(S); return;

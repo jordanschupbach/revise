@@ -333,7 +333,7 @@ static void RCC_xinitfields(RCC_State *S, RCC_Cls *c, RCC_Cls *in, RCC_Decl *via
             if (in->isunion) continue;
             s = fd ? RCC_xfieldof(S, src, fd, 0) : RCC_xcaptured(S, src, f);
             if (f->ty->ref) n = f->ty->ref == 2 ? RCC_xderef(S, RCC_xaddr(S, s, NULL), s->ty, 2) : s;
-            else if (f->ty->kind == RCC_ARRAY) n = RCC_xcopyarray(S, s, 0);
+            else if (f->ty->kind == RCC_ARRAY) n = RCC_xcopyarray(S, s, RCC_I_DIRECT, 0);
             else n = RCC_xconstruct(S, RCC_xuq(S, f->ty), s, RCC_I_DIRECT, 0);
         } else if (in->isunion) {
             int k, any = done;
@@ -445,6 +445,11 @@ static void RCC_xctorstart(RCC_State *S, RCC_Decl *d, RCC_Node *src) {
                     pa = &a->next;
                 }
                 n = RCC_xmkctor(S, b->ty, to, args, loc);
+                if (n->op == RCC_N_XCTOR) for (p = RCC_xparms(d), pa = &n->b; p && *pa; p = p->next, pa = &(*pa)->next) if (!p->ty->ref && RCC_xisclass(p->ty) && p->ty->rec->byref) { /* the same object, not a copy */
+                    a = RCC_xvarnode(S, p->d, loc);
+                    a->next = (*pa)->next;
+                    *pa = a;
+                }
             } else if (src) {
                 int ab = bc->abstract;
                 bc->abstract = 0;
@@ -508,7 +513,7 @@ static void RCC_xsynthassign(RCC_State *S, RCC_Decl *d) {
 }
 
 /* An array value whose elements are copied or moved from the array n. */
-static RCC_Node *RCC_xcopyarray(RCC_State *S, RCC_Node *n, uint32_t loc) {
+static RCC_Node *RCC_xcopyarray(RCC_State *S, RCC_Node *n, int fl, uint32_t loc) {
     RCC_Type *t = RCC_xuq(S, n->ty), *el = t->base;
     RCC_Node *r, **pe, *e;
     int64_t i, sz;
@@ -522,7 +527,7 @@ static RCC_Node *RCC_xcopyarray(RCC_State *S, RCC_Node *n, uint32_t loc) {
     for (i = 0; i < t->len; i++) {
         RCC_Node *s = RCC_xsubscript(S, n, RCC_num(S, S->t_size, i), loc);
         s = RCC_xderef(S, RCC_xaddr(S, s, NULL), s->ty, cp == 11 ? 2 : 1);
-        e = RCC_node(S, RCC_N_XELT, el, el->kind == RCC_ARRAY ? RCC_xcopyarray(S, s, loc) : RCC_xconstruct(S, RCC_xuq(S, el), s, RCC_I_DIRECT, loc), NULL);
+        e = RCC_node(S, RCC_N_XELT, el, el->kind == RCC_ARRAY ? RCC_xcopyarray(S, s, fl, loc) : RCC_xconstruct(S, RCC_xuq(S, el), s, fl, loc), NULL);
         e->u.i = i * sz;
         *pe = e;
         pe = &e->next;
@@ -658,11 +663,14 @@ static RCC_Func *RCC_xcompile1(RCC_State *S, RCC_Decl *d, struct RCC_Co *co, RCC
     RCC_Pass ret;
     RCC_Tok *body = NULL;
     int i, end = 0, small = d->sp == RCC_SP_THUNK || d->sp == RCC_SP_INVOKER || (d->sp == RCC_SP_CONV && d->alt) || d->variant == 3 || d->sp == RCC_SP_CORO, zero;
+    int ev = S->x->evalc;
+    S->x->evalc = 0;
     S->x->probing = NULL;
     if (++S->x->depth > 200) RCC_error(S, d->loc, "functions are nested too deeply");
     S->x->soft = NULL;
     RCC_xpushfn(S);
     fn->probe = probe;
+    fn->ev = ev;
     fn->co = actor ? co : NULL;
     RCC_xenter(S, &cx, p->ns ? p->ns : p->sc, p->btok);
     RCC_xnewlctx(S, S->x->c.lc);
@@ -707,6 +715,7 @@ static RCC_Func *RCC_xcompile1(RCC_State *S, RCC_Decl *d, struct RCC_Co *co, RCC
     else if (!p->btok && c && d->sp != RCC_SP_CTOR && d->sp != RCC_SP_DTOR) RCC_xsynthassign(S, d);
     else {
         if (p->btok && ret.ref && !probe && RCC_xisclass(d->ty->base)) fn->nrvoname = RCC_xfindnrvo(S, p->btok, p->btok + (S->tok.k == '{' ? S->tok.len : 0));
+        if (p->contok) RCC_xcontracts(S, 0, NULL);
         if (p->btok && S->tok.k == RCC_K_try) { RCC_next(S); tr = RCC_xtryin(S); end = RCC_newblk(S); }
         if (d->sp == RCC_SP_CTOR) {
             if (!p->btok) { S->tok.k = 0; S->tok.loc = d->loc; }
@@ -754,6 +763,7 @@ static RCC_Func *RCC_xcompile1(RCC_State *S, RCC_Decl *d, struct RCC_Co *co, RCC
         for (i = 0; i < S->nltaken; i++) { f->pool[tab + i] = S->ltaken[i]; f->blk[S->ltaken[i]].addrtaken = 1; }
         for (i = 1; i < f->nblk; i++) if (f->blk[i].last && f->ins[f->blk[i].last].op == RCC_IGOTO) { f->blk[i].tab = tab; f->blk[i].ntab = S->nltaken; }
     }
+    if (S->x->fn.immloc) RCC_error(S, S->x->fn.immloc, "the call of a consteval function is not constant%s%s", S->x->fn.immwhy ? ": " : "", S->x->fn.immwhy ? S->x->fn.immwhy : "");
     if (actor) RCC_xcoframe(S, d);
     RCC_xsaveeh(S, S->curfn);
     S->f = NULL;
@@ -816,7 +826,8 @@ static RCC_Node *RCC_xdefarg(RCC_State *S, RCC_Decl *d, RCC_Field *p, uint32_t l
     RCC_Decl *q = d->prim ? d->prim : d, *fn = S->x->dfn;
     uint32_t dloc = S->x->dloc;
     int th;
-    if (!dloc) { S->x->dloc = S->x->ploc ? S->x->ploc : loc; S->x->dfn = S->x->c.infn; }
+    while (q->inherit && !q->from) q = q->inherit->prim ? q->inherit->prim : q->inherit;
+    if (!dloc) { S->x->dloc = S->x->ploc ? S->x->ploc : loc; S->x->dfn = S->x->c.infn; S->x->dsc = S->x->c.sc; }
     RCC_xnest(S, loc);
     RCC_xenter(S, &k, q->ns ? q->ns : q->sc, p->def);
     S->x->c.uneval = un;
@@ -841,7 +852,7 @@ static RCC_Node *RCC_xnsdmi(RCC_State *S, RCC_Cls *c, RCC_Field *f, RCC_Node *se
     uint32_t dloc = S->x->dloc;
     uint8_t un = S->x->c.uneval;
     int th;
-    if (!dloc && at) { S->x->dloc = at; S->x->dfn = S->x->c.infn; }
+    if (!dloc && at) { S->x->dloc = at; S->x->dfn = S->x->c.infn; S->x->dsc = S->x->c.sc; }
     if (!c->ty->rec->complete && !c->d->building) RCC_error(S, f->loc, "class is incomplete");
     RCC_xenter(S, &k, c->sc, f->def);
     S->x->c.uneval = un;
@@ -869,9 +880,15 @@ static RCC_Node *RCC_xthrow(RCC_State *S, RCC_Node *n, uint32_t loc) {
     { RCC_Type *t = RCC_xuq(S, n->ty);
       if (RCC_xisclass(t)) { if (!RCC_xcomplete(S, t)) RCC_error(S, loc, "'%s' is incomplete", RCC_xtystr(S, t)); if (RCC_xclsof(t)->abstract) RCC_error(S, loc, "'%s' is an abstract class", RCC_xtystr(S, t)); }
       RCC_Clean *c = S->x->fn.cl; /* a variable outside of the try block may be used later */
-      if (n->op == RCC_N_VAR) while (c && !(c->kind == RCC_CL_TRY && c->n >= n->u.d->scope)) c = c->up;
-      if (RCC_xisclass(t) && !RCC_xcv(n->ty) && !c && RCC_xleaving(S, n)) n = RCC_xleaving(S, n);
-      r->a = RCC_xconvert(S, n, t, 0, "throw"); }
+      const RCC_Node *v = n->op == RCC_N_DEREF && n->sub2 == 1 && S->std >= 2020 ? n->a : n;
+      if (RCC_xisptr(t) && RCC_xisclass(t->base) && !RCC_xcomplete(S, RCC_xuq(S, t->base))) RCC_error(S, loc, "a pointer to '%s', which is incomplete, is thrown", RCC_xtystr(S, t->base));
+      if (v->op == RCC_N_VAR) while (c && !(c->kind == RCC_CL_TRY && c->n >= v->u.d->scope)) c = c->up;
+      RCC_Node *mv = RCC_xisclass(t) && !RCC_xcv(n->ty) && !c ? RCC_xleaving(S, n) : NULL;
+      if (mv && S->std < 2023 && !RCC_xfindck(S, RCC_xclsof(t), 0, 11)) { /* as an lvalue if the only constructor is X(X &) */
+          const RCC_Decl *k = RCC_xfindck(S, RCC_xclsof(t), 0, 10);
+          if (k && !(RCC_xcv(RCC_xparms(k)->ty->base) & RCC_CONST)) mv = NULL;
+      }
+      r->a = RCC_xconvert(S, mv ? mv : n, t, 0, "throw"); }
     return r;
 }
 
@@ -989,7 +1006,7 @@ static void RCC_xinitstatic(RCC_State *S, RCC_Decl *d, RCC_Node *n) {
     RCC_Type *t = d->ty;
     int v;
     S->x->fn.svar = d;
-    RCC_xextend(n);
+    RCC_xextend(n, t->ref != 0);
     if (t->ref || !RCC_xisvalue(n)) {
         v = RCC_gen(S, t->ref ? RCC_xaddr(S, n, t) : n);
         if (S->cur) RCC_genstore(S, RCC_declref(S, d), t->ref ? t : t->uq, v);
@@ -1016,7 +1033,8 @@ static RCC_Decl *RCC_xstatictemp(RCC_State *S, RCC_Type *t) {
 /* Parses the initializer at the current token, and finds out what it is:
    d->cstate is 2 for a constant, 3 if code must run, 4 if there is nothing. */
 static RCC_Node *RCC_xvarinit(RCC_State *S, RCC_Decl *d, RCC_Type **t) {
-    return d->bind ? RCC_xbindget(S, d->bind, (int)d->val, t, d->loc)->a : RCC_xparseinit(S, t, d->loc);
+    if (d->bind) return RCC_xbindget(S, d->bind, (int)d->val, t, d->loc)->a;
+    return d->name && !strncmp(d->name->name, "_ZB.", 4) ? RCC_xbindinit(S, t, d->loc) : RCC_xparseinit(S, t, d->loc);
 }
 
 static void RCC_xsetup(RCC_State *S, RCC_Decl *d) {
@@ -1043,7 +1061,7 @@ static void RCC_xsetup(RCC_State *S, RCC_Decl *d) {
             int z = 0;
             d->cbuf = RCC_xvarbytes(S, d, &d->crel, &z);
             if (!d->cbuf && !z) ok = 0;
-            for (i = 0; i < f->ntemps && ok; i++) { f->temps[i]->cbuf = RCC_xvarbytes(S, f->temps[i], &f->temps[i]->crel, &z); f->temps[i]->cstate = 2; if (!f->temps[i]->cbuf && !z) ok = 0; }
+            for (i = 0; i < f->ntemps && ok; i++) { f->temps[i]->cbuf = RCC_xvarbytes(S, f->temps[i], &f->temps[i]->crel, &z); f->temps[i]->cstate = 2; f->temps[i]->cexpr = d->ty->ref ? (d->cexpr || RCC_xisint(d->ty->base)) && (RCC_xcv(d->ty->base) & 3) == RCC_CONST : d->cexpr; if (!f->temps[i]->cbuf && !z) ok = 0; }
         }
         if (d->cexpr && !ok) RCC_error(S, d->loc, "initializer of '%s' is not constant%s%s", d->name ? d->name->name : "", S->x->why ? ": " : "", S->x->why ? S->x->why : "");
         if (d->imm && !ok) RCC_error(S, d->loc, "initializer of the constinit variable '%s' is not constant%s%s", d->name ? d->name->name : "", S->x->why ? ": " : "", S->x->why ? S->x->why : "");

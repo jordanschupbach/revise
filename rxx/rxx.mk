@@ -31,6 +31,7 @@ test-rxx: $(B)/r++ $(B)/test test-rxx-api test-rxx-bootstrap test-rxx-std
 	@mkdir -p $(B)/cxx
 	$(B)/test -rcc "$(LIMIT) $(B)/r++" -tmp $(B)/cxx -wrap "$(LIMIT)" $(RXXTESTS)
 	$(B)/test -rcc "$(LIMIT) $(B)/r++" -tmp $(B)/cxx -wrap "$(LIMIT)" $(TESTS)
+	bash tests/cxxdriver.sh $(B)/r++ $(B)
 	bash tests/cxxlink.sh $(B)/r++ $(B)
 	bash tests/cxxmodules.sh $(B)/r++ $(B)
 	bash tests/cxxcross.sh $(B)/r++ $(B)
