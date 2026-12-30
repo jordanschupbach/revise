@@ -1443,12 +1443,25 @@ static void RCC_xcapvar(RCC_State *S, RCC_Lam *l, RCC_Sym *y, RCC_Decl *d, int b
         if (byref && d->fld && d->fld->bitw >= 0) d = d->alt; /* there are no references to bit-fields */
     } else if (d->kind != RCC_D_LOCAL) return;
     if (RCC_xhascap(l, d)) return;
+    if (!d->ty || RCC_xhasauto(d->ty)) RCC_error(S, loc, "'%s' is used in its own initializer", y->name);
     t = RCC_xnoref(d->ty);
     RCC_xaddcap(S, l, y, d, byref, 0, byref ? RCC_xref(S, t, 1) : t, NULL, loc);
 }
 
-/* Captures what the tokens [p, e) mention. */
-static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *p, RCC_Tok *e) {
+/* Is y the name of a parameter? pars is the '(' of the parameters, or NULL. */
+static int RCC_xisparm(RCC_State *S, RCC_Tok *pars, const RCC_Sym *y) {
+    RCC_Tok *p, *q, *e, *end;
+    if (!pars) return 0;
+    for (p = pars + 1, end = pars + pars->len; p < end; p = e + 1) {
+        e = RCC_xelemend(S, p);
+        for (q = p + 1; q < e && q->k != '='; q += q->k == '(' || q->k == '[' ? q->len + 1 : 1)
+            if (q->k == RCC_T_ID && q->u.id == y && q[-1].k != RCC_T_SCOPE && (q + 1 == e || q[1].k == '=' || q[1].k == '[')) return 1;
+    }
+    return 0;
+}
+
+/* Captures what the tokens [p, e) mention, except for the parameters. */
+static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *p, RCC_Tok *e) {
     RCC_Decl *d;
     int i, dots;
     for (; p < e; p++) {
@@ -1459,12 +1472,13 @@ static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *p, RCC_Tok *e) {
         if (p->k != RCC_T_ID && p->k != RCC_K_operator) continue;
         if (p[-1].k == '.' || p[-1].k == RCC_T_ARROW) continue;
         if (p->k == RCC_T_ID && p[-1].k != RCC_T_SCOPE && (d = RCC_xlocal(S, p->u.id)) != NULL) {
+            if (RCC_xisparm(S, pars, p->u.id)) continue;
             dots = d->kind == RCC_D_PACK;
             for (i = 0; i < (dots ? d->nelem : 1); i++) {
                 RCC_Decl *v = dots ? d->elems[i] : d;
                 if (v->kind != RCC_D_LOCAL && v->kind != RCC_D_BIND) continue;
                 if (v->kind == RCC_D_LOCAL && v->cbuf && !v->crel && l->dflt == '=') continue; /* only its value matters */
-                if (v->kind == RCC_D_LOCAL && !v->ty) continue;
+                if (v->kind == RCC_D_LOCAL && (!v->ty || RCC_xhasauto(v->ty))) continue; /* being initialized: this is another one, or an error */
                 RCC_xcapvar(S, l, p->u.id, v, l->dflt == '&', p->loc);
             }
             continue;
@@ -1661,7 +1675,7 @@ static RCC_Node *RCC_xlambda(RCC_State *S) {
         }
     }
     if (first) {
-        if (l->dflt) RCC_xautocap(S, l, pars ? pars : body, body + body->len);
+        if (l->dflt) RCC_xautocap(S, l, pars, pars ? pars : body, body + body->len);
         c->ty->rec->align = 0;
         RCC_xfinish(S, c);
         c->d->building = 0;

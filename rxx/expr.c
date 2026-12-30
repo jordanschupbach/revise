@@ -437,7 +437,7 @@ static RCC_Node *RCC_xuse(RCC_State *S, RCC_Decl *d, uint32_t loc) {
         return RCC_xbinding(S, d, loc);
     case RCC_D_VAR: case RCC_D_LOCAL:
         if (d->kind == RCC_D_VAR && d->ty && !d->cstate && RCC_xhasauto(d->ty)) RCC_xneedvar(S, d);
-        if (!d->ty || d->ty->xk == RCC_XK_AUTO) RCC_error(S, loc, "'%s' is used in its own initializer", d->name->name);
+        if (!d->ty || d->ty->xk == RCC_XK_AUTO || (d->kind == RCC_D_LOCAL && RCC_xhasauto(d->ty))) RCC_error(S, loc, "'%s' is used in its own initializer", d->name->name);
         if (d->kind == RCC_D_LOCAL && !S->x->c.uneval && (d->lc != S->x->c.lc || (S->x->fn.inceval && d->leaffn != S->fnid))) {
             RCC_Node *c = NULL;
             if (RCC_xiscapture(S, d, &c)) return c;
