@@ -271,7 +271,7 @@ static void RCC_dce(RCC_State *S, RCC_Func *f) {
 /* ---- memory to registers ---- */
 
 static int RCC_mtsize(int mt) {
-    static const uint8_t sz[] = {0, 1, 1, 2, 2, 4, 4, 8, 4, 8, 16};
+    static const uint8_t sz[] = {0, 1, 1, 2, 2, 4, 4, 8, 4, 8, 16, 16};
     return sz[mt];
 }
 
@@ -308,8 +308,9 @@ static int RCC_varat(RCC_State *S, int slot, int64_t off, int mt, int add) {
     for (i = s->var; i > 0; i = S->var[i].next) {
         RCC_Var *x = &S->var[i];
         if (off < x->off || off + n > x->off + x->size) continue;
+        if (n == 16 && x->ty != mt) goto pin;
         if (n == x->size || (!add && x->size <= 8)) return i;
-        if (x->size > 8) goto pin;
+        if (x->size > 8) { if (x->ty == RCC_V128 && (off - x->off) % 8 + n <= 8) return i; goto pin; } /* or half of a vector, or less */
         if (x->size == 8) RCC_part(S, x, off - x->off, n, RCC_valty(mt));
         return i;
     }
@@ -322,7 +323,7 @@ static int RCC_varat(RCC_State *S, int slot, int64_t off, int mt, int add) {
     for (p = &s->var; *p > 0; ) {
         RCC_Var *x = &S->var[*p];
         if (off >= x->off + x->size || x->off >= off + n) { p = &x->next; continue; }
-        if (x->off < off || x->off + x->size > off + n || n > 8) goto pin;
+        if (x->off < off || x->off + x->size > off + n || mt == RCC_LD || (n == 16 && (x->off - off) % 8 + x->size > 8)) goto pin;
         if (n == 8) RCC_part(S, &w, x->off - off, x->size, x->ty); /* now a part of this one */
         *p = x->next;
     }
@@ -564,6 +565,11 @@ static int RCC_getvar(RCC_State *S, int a, int64_t off, int mt, int ty) {
         }
         if (S->var[k].pin) return RCC_load(S, mt, RCC_slotaddr(S, i->a), off, 0);
         x = RCC_readvar(S, k, S->cur);
+        if (S->var[k].size == 16 && RCC_mtsize(mt) < 16) { /* part of a vector */
+            int n = RCC_mtsize(mt), o = (int)(off - S->var[k].off);
+            x = RCC_vecop(S, RCC_V_LANE, n == 8 ? RCC_F64 : RCC_F32, n == 8 ? RCC_F64 : RCC_F32, x, 0, n == 8 ? o / 8 : o / 4);
+            return RCC_reload(S, o & 3 ? RCC_upper(S, x, (o & 3) * 8) : x, mt, ty);
+        }
         if (S->var[k].size != RCC_mtsize(mt)) x = RCC_upper(S, x, (int)(off - S->var[k].off) * 8);
         return RCC_reload(S, x, mt, ty);
     }
@@ -577,8 +583,8 @@ static void RCC_setvar(RCC_State *S, int a, int64_t off, int mt, int x) {
         off += i->imm;
         k = RCC_varat(S, i->a, off, mt, 0);
         if (!k) {
+            y = i->a; /* i may move */
             x = RCC_asint(S, x);
-            y = i->a;
             RCC_setvar(S, RCC_slotaddr(S, y), off, RCC_I32, RCC_upper(S, x, 0));
             RCC_setvar(S, RCC_slotaddr(S, y), off + 4, RCC_I32, RCC_upper(S, x, 32));
             return;
@@ -587,14 +593,19 @@ static void RCC_setvar(RCC_State *S, int a, int64_t off, int mt, int x) {
         if (S->var[k].pin) { RCC_store(S, mt, RCC_slotaddr(S, i->a), off, x, 0); return; }
         if (S->var[k].size != n) { /* replace some of its bits */
             int64_t m = (int64_t)(~(uint64_t)0 >> (64 - n * 8));
-            int w = S->var[k].size == 8 ? RCC_I64 : RCC_I32, sh = (int)(off - S->var[k].off) * 8;
+            int w = S->var[k].size >= 8 ? RCC_I64 : RCC_I32, sh = (int)(off - S->var[k].off) % 8 * 8, whole = 0, at = (int)(off - S->var[k].off) / 8;
+            if (ty == RCC_V128) {
+                whole = RCC_readvar(S, k, S->cur);
+                if (n == 8) { x = RCC_vecop(S, RCC_V_INS, RCC_F64, ty, whole, RCC_reload(S, x, RCC_F64, RCC_F64), at); *RCC_defat(S, S->cur, k) = x; return; }
+            }
             x = RCC_asint(S, x);
             if (w == RCC_I64 && RCC_I(x)->ty == RCC_I32) x = RCC_un(S, RCC_ZX32, w, x);
             if (w == RCC_I32 && RCC_I(x)->ty == RCC_I64) x = RCC_un(S, RCC_TRUNC, w, x);
             if (n < 4) x = RCC_bin(S, RCC_AND, w, x, RCC_iconst(S, w, m));
             if (sh) x = RCC_bin(S, RCC_SHL, w, x, RCC_iconst(S, RCC_I32, sh));
-            y = RCC_bin(S, RCC_AND, w, RCC_asint(S, RCC_readvar(S, k, S->cur)), RCC_iconst(S, w, (int64_t)~((uint64_t)m << sh)));
+            y = RCC_bin(S, RCC_AND, w, RCC_asint(S, whole ? RCC_vecop(S, RCC_V_LANE, RCC_F64, RCC_F64, whole, 0, at) : RCC_readvar(S, k, S->cur)), RCC_iconst(S, w, (int64_t)~((uint64_t)m << sh)));
             x = RCC_bin(S, RCC_OR, w, x, y);
+            if (whole) x = RCC_vecop(S, RCC_V_INS, RCC_F64, ty, whole, RCC_un(S, RCC_BITCAST, RCC_F64, x), at);
         }
         if (RCC_I(x)->ty != ty) x = RCC_reload(S, x, ty, ty);
         *RCC_defat(S, S->cur, k) = x;
@@ -652,6 +663,7 @@ static void RCC_mem2reg(RCC_State *S, RCC_Func *f, int plain) {
                         int ty = RCC_valty(p[k].mt);
                         if (t.op == RCC_MCOPY) x = RCC_getvar(S, t.b, p[k].off, p[k].mt, ty);
                         else if (ty == RCC_LD) x = RCC_leaf(S, RCC_FCONST, RCC_LD, RCC_ldconst(S, 0), 0);
+                        else if (ty == RCC_V128) x = RCC_veck(S, 0);
                         else x = RCC_iconst(S, RCC_mtsize(p[k].mt) == 8 ? RCC_I64 : RCC_I32, 0);
                         RCC_setvar(S, t.a, p[k].off, p[k].mt, x);
                     }
@@ -910,7 +922,7 @@ static void RCC_gvn(RCC_State *S, RCC_Func *f) {
                 i = &f->ins[v];
                 t.next = 0;
                 *i = t;
-                h = ((uint32_t)i->a * 0x9e3779b1u ^ (uint32_t)i->b * 0x85ebca6bu ^ (uint32_t)i->c * 0xc2b2ae35u ^ (uint32_t)i->imm * 31u ^ i->op * 0x27d4eb2fu ^ i->mt * 77u) * 2654435769u >> (32 - bits);
+                h = ((uint32_t)i->a * 0x9e3779b1u ^ (uint32_t)i->b * 0x85ebca6bu ^ (uint32_t)i->c * 0xc2b2ae35u ^ (uint32_t)i->imm * 31u ^ i->op * 0x27d4eb2fu ^ (i->mt + i->sc * 16u) * 77u) * 2654435769u >> (32 - bits);
                 k = tab[h];
                 if (k) {
                     RCC_Ins *j = &f->ins[k];
@@ -931,7 +943,7 @@ static void RCC_gvn(RCC_State *S, RCC_Func *f) {
                 e.v = e.loaded ? v : i->c;
                 if (i->op == RCC_LOAD) {
                     if (i->fl & RCC_VOL) { RCC_keep(S, v); continue; }
-                    for (k = 0; k < m.n && !(RCC_sameplace(&m.e[k], &e) && (!m.e[k].loaded || (m.e[k].mt == e.mt && RCC_I(m.e[k].v)->ty == i->ty))); k++) {}
+                    for (k = 0; k < m.n && !(RCC_sameplace(&m.e[k], &e) && ((!m.e[k].loaded && (e.size < 16 || m.e[k].mt == e.mt)) || (m.e[k].mt == e.mt && RCC_I(m.e[k].v)->ty == i->ty))); k++) {}
                     if (k < m.n) {
                         int ty = i->ty;
                         x = m.e[k].v;

@@ -36,6 +36,8 @@
 #define RCC_EXT_CALLED(S, noret)
 #define RCC_EXT_LOAD(S, n)
 #define RCC_EXT_BIN(S, n, op, ty, a, b) RCC_bin(S, op, ty, a, b)
+#define RCC_EXT_VECTORS 0 /* are there VEC instructions? */
+#define RCC_EXT_VECTY(S, t) 0 /* V128 or F64 for a vector that travels in one register */
 #define RCC_EXT_NOFOLD(S, op, t, x, y) 0
 #define RCC_EXT_COERCE(S, n, t) RCC_coerce(S, n, t, "argument")
 #define RCC_EXT_FREE(S)
@@ -277,9 +279,28 @@ struct RCC_Decl {
 
 /* ---- IR ---- */
 
-/* Value and memory types. Values only use I32, I64, F32, F64 and LD. */
+/* Value and memory types. Values only use I32, I64, F32, F64, LD and V128. */
 enum { RCC_NONE, RCC_I8, RCC_U8, RCC_I16, RCC_U16, RCC_I32, RCC_U32, RCC_I64, RCC_F32,
-       RCC_F64, RCC_LD };
+       RCC_F64, RCC_LD, RCC_V128 };
+
+/* What a VEC does, with lanes of type mt (I8, I16, I32, I64, F32 or F64). Its
+   operands and result are V128, except where it says otherwise. */
+enum {
+    RCC_V_ADD, RCC_V_SUB, RCC_V_MUL, RCC_V_DIV,
+    RCC_V_AND, RCC_V_OR, RCC_V_XOR, RCC_V_ANDN, /* lanes are I64; ANDN: ~a & b */
+    RCC_V_EQ, RCC_V_GT, RCC_V_GE,     /* all ones where it is true; integers are signed */
+    RCC_V_MULU,                       /* I64: the product of the lower halves */
+    RCC_V_SHL, RCC_V_SHR, RCC_V_SAR,  /* every lane by b, an I32 */
+    RCC_V_BSHL, RCC_V_BSHR,           /* the whole value by imm bytes */
+    RCC_V_SPLAT,                      /* a number in every lane */
+    RCC_V_LANE,                       /* F32, F64: lane imm of a, a number */
+    RCC_V_INS,                        /* a with b, an F64, in place of lane imm */
+    RCC_V_SHUF,                       /* I32: a's lanes, given by two bits of imm each */
+    RCC_V_SHUF2,                      /* the same, but the two upper ones come from b */
+    RCC_V_PACK,                       /* I16: a, then b, limited to I8 */
+    RCC_V_CVT,                        /* I32 to F32, F32 to I32 */
+    RCC_V_MASK                        /* the sign bits of all lanes, an I32 */
+};
 
 enum {
     RCC_NOP,
@@ -294,6 +315,7 @@ enum {
     RCC_SX8, RCC_ZX8, RCC_SX16, RCC_ZX16, RCC_SX32, RCC_ZX32, RCC_TRUNC,
     RCC_I2F, RCC_U2F, RCC_F2I, RCC_F2U, RCC_F2F, RCC_BITCAST, RCC_LEA, RCC_SELECT,
     RCC_CLZ, RCC_CTZ, RCC_BSWAP, RCC_TLSADDR, RCC_LABELADDR, RCC_VAREGS,
+    RCC_VEC, /* sc: RCC_V_.. */
     RCC_PHI, RCC_LOAD,
     /* operations with side effects */
     RCC_PARAM, RCC_STORE, RCC_MCOPY, RCC_MZERO, RCC_CALL, RCC_ALLOCA, RCC_GETSP, RCC_SETSP,
@@ -446,7 +468,7 @@ typedef struct { int kind, sec, sym; uint64_t off; int64_t add; } RCC_DynRel;
 
 typedef struct { /* integer registers are 0..31, float registers 32..63 */
     const uint8_t *iorder, *forder; /* allocation order, ends with 255 */
-    uint64_t callee;                /* callee-saved registers */
+    uint64_t callee, wide;          /* callee-saved registers; those that keep a V128 */
     uint64_t (*clobbers)(RCC_State *S, RCC_Ins *i); /* besides scratch registers */
     int (*fold)(RCC_State *S, RCC_Ins *i, int k);   /* can operand k of i be read from memory? */
     int (*addr)(int idx, int sc, int64_t disp, int size); /* is this a valid address? */
@@ -455,6 +477,7 @@ typedef struct { /* integer registers are 0..31, float registers 32..63 */
     void (*ins)(RCC_State *S, int v, int next);     /* next: the block laid out next */
     void (*prologue)(RCC_State *S);
     void (*finish)(RCC_State *S);   /* patches the prologue and branches */
+    int (*vec)(int k, int mt);      /* is there an instruction for this RCC_V_..? */
     int scratch[2], fscratch[2];
 } RCC_Arch;
 
@@ -552,7 +575,7 @@ struct RCC_State {
     int allesc;
     int quot[5];               /* the last division expanded: operands, block, signedness, quotient */
     struct RCC_Seg *seg; int nseg, cseg;
-    struct RCC_Home { int off, ld; uint64_t *occ; } *homes; int nhome, chome;
+    struct RCC_Home { int off, wide; uint64_t *occ; } *homes; int nhome, chome;
     int *land; int nland, cland; /* retargeted jumps: block, successor number, old target */
 
     /* code generation */

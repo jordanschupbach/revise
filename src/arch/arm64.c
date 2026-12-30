@@ -106,22 +106,22 @@ static RCC_AMem RCC_abase(RCC_State *S, int base, int64_t disp, int lg, int t) {
     return m;
 }
 
-static int RCC_alg(int ty) { return ty == RCC_LD ? 4 : ty == RCC_I64 || ty == RCC_F64 ? 3 : ty == RCC_I32 || ty == RCC_U32 || ty == RCC_F32 ? 2 : ty >= RCC_I16 ? 1 : 0; }
+static int RCC_alg(int ty) { return ty >= RCC_LD ? 4 : ty == RCC_I64 || ty == RCC_F64 ? 3 : ty == RCC_I32 || ty == RCC_U32 || ty == RCC_F32 ? 2 : ty >= RCC_I16 ? 1 : 0; }
 
 static void RCC_a64mov(RCC_State *S, int ty, int dst, int src) {
     RCC_AMem m;
     int lg = RCC_alg(ty);
     if (dst == src) return;
     if (src < 0 && dst < 0) {
-        RCC_a64mov(S, ty == RCC_LD ? RCC_LD : RCC_F64, 62, src);
+        RCC_a64mov(S, ty >= RCC_LD ? ty : RCC_F64, 62, src);
         src = 62;
-        if (ty != RCC_LD) lg = 3;
+        if (ty < RCC_LD) lg = 3;
     }
     if (src < 0 || dst < 0) {
         m = RCC_abase(S, RCC_FP, src < 0 ? src : dst, lg, RCC_X30);
         RCC_amem(S, src < 0, lg, (src < 0 ? dst : src) >= 32, src < 0 ? dst : src, &m);
     } else if (dst >= 32 && src >= 32) {
-        if (ty == RCC_LD) RCC_a3(S, 0x4ea01c00, 0, dst, src, src); /* mov v.16b */
+        if (ty >= RCC_LD) RCC_a3(S, 0x4ea01c00, 0, dst, src, src); /* mov v.16b */
         else RCC_a3(S, ty == RCC_F32 ? 0x1e204000 : 0x1e604000, 0, dst, src, 0);
     } else if (dst >= 32) RCC_a3(S, lg == 3 ? 0x1e670000 : 0x1e270000, lg == 3, dst, src, 0);
     else if (src >= 32) RCC_a3(S, lg == 3 ? 0x1e660000 : 0x1e260000, lg == 3, dst, src, 0);
@@ -157,8 +157,8 @@ static void RCC_a64leaf(RCC_State *S, int dst, int v) {
     RCC_AMem m;
     int lg = RCC_alg(i->ty);
     if (dst < 0) {
-        int t = i->ty == RCC_LD ? 62 : RCC_X17;
-        if (i->ty != RCC_LD && !i->imm && (i->op == RCC_ICONST || i->op == RCC_FCONST)) t = 31;
+        int t = i->ty >= RCC_LD ? 62 : RCC_X17;
+        if (i->ty < RCC_LD && !i->imm && (i->op == RCC_ICONST || i->op == RCC_FCONST)) t = 31;
         else RCC_a64leaf(S, t, v);
         m = RCC_abase(S, RCC_FP, dst, lg, RCC_X30);
         RCC_amem(S, 0, lg, t >= 32, t, &m);
@@ -169,7 +169,11 @@ static void RCC_a64leaf(RCC_State *S, int dst, int v) {
         uint64_t b = (uint64_t)i->imm;
         int e;
         if (dst < 32) { RCC_amovi(S, dst, i->imm, lg == 3); return; }
-        if (i->ty != RCC_LD) {
+        if (i->ty == RCC_V128 && !i->a && i->imm == RCC_repeat(i->imm, 1)) { /* movi v.16b */
+            RCC_a(S, 0x4f00e400u | (uint32_t)(b >> 5 & 7) << 16 | (uint32_t)(b & 31) << 5 | (uint32_t)(dst & 31));
+            return;
+        }
+        if (i->ty < RCC_LD) {
             if (!b) { RCC_a3(S, lg == 3 ? 0x9e670000 : 0x1e270000, 0, dst, 31, 0); return; }
             /* fmov with an 8-bit constant: sign, 3 exponent bits, 4 of mantissa */
             if (lg == 2) b = (b & 0x80000000u) << 32 | ((b >> 30 & 1) ? (uint64_t)0x400 : 0x380) << 52 | (b & 0x3fffffff) << 29;
@@ -414,6 +418,63 @@ static int RCC_a64to(RCC_State *S, int v, int s) {
     return s;
 }
 
+/* The opcode for a vector operation, or 0. */
+static int RCC_a64vop(int k, int mt) {
+    static const struct { uint8_t lanes; uint32_t op; } ops[] = { /* lanes: a bit for each of I8, I16, I32, I64 */
+        {15, 0x4e208400}, {15, 0x6e208400}, {7, 0x4e209c00}, {0, 0}, {8, 0x4e201c00}, {8, 0x4ea01c00}, {8, 0x6e201c00}, {8, 0x4e601c00}, /* ADD to ANDN */
+        {15, 0x6e208c00}, {15, 0x4e203400}, {0, 0}, {8, 0x2ea0c000}, {15, 0x4f005400}, {15, 0x6f000400}, {15, 0x4f000400}, {0, 0}, {0, 0}, /* EQ to BSHR */
+        {15, 0x4e000c00}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {4, 0x4e21d800}, {0, 0}}; /* SPLAT to MASK */
+    static const uint32_t fp[] = {0x4e20d400, 0x4ea0d400, 0x6e20dc00, 0x6e20fc00, 0, 0, 0, 0, 0x4e20e400, 0x6ea0e400, 0x6e20e400, 0, 0, 0, 0, 0, 0,
+                                  0x4e000400, 0x5e000400, 0x6e000400, 0, 0, 0, 0x4ea1b800, 0};
+    if (RCC_isfp(mt)) return (int)(mt == RCC_F64 && k != RCC_V_INS && k != RCC_V_LANE && k != RCC_V_SPLAT && fp[k] ? k == RCC_V_CVT ? 0 : fp[k] | 1u << 22 : fp[k]);
+    return ops[k].lanes >> mt / 2 & 1 ? (int)ops[k].op : 0;
+}
+
+static void RCC_a64vec(RCC_State *S, int v, int d) {
+    RCC_Ins *i = RCC_I(v), *b = RCC_I(i->b);
+    int k = i->sc, mt = i->mt, lg = RCC_alg(mt), x, y, n = (int)i->imm;
+    uint32_t op = (uint32_t)RCC_a64vop(k, mt), size = (uint32_t)lg << 22;
+    if (k == RCC_V_SPLAT) {
+        x = RCC_src(S, i->a, RCC_isfp(mt) ? 63 : RCC_X16);
+        RCC_a3(S, op, 0, d, x, 1 << lg);
+        RCC_done(S, v, d);
+        return;
+    }
+    x = RCC_src(S, i->a, 63);
+    if (k == RCC_V_LANE) RCC_a3(S, op, 0, d, x, (2 * n + 1) << lg);
+    else if (k == RCC_V_CVT) RCC_a3(S, op, 0, d, x, 0);
+    else if (k == RCC_V_INS) {
+        y = RCC_src(S, i->b, 62);
+        if (y == d) { RCC_a64mov(S, RCC_V128, 62, y); y = 62; }
+        RCC_a64mov(S, RCC_V128, d, x);
+        RCC_a3(S, op, 0, d, y, (2 * n + 1) << lg);
+    } else if (k >= RCC_V_SHL && k <= RCC_V_SAR) {
+        int bits = 8 << lg;
+        if (b->op == RCC_ICONST) {
+            n = (int)b->imm & (bits - 1);
+            if (n) RCC_a3(S, op | (uint32_t)(k == RCC_V_SHL ? bits + n : 2 * bits - n) << 16, 0, d, x, 0);
+            else RCC_a64mov(S, RCC_V128, d, x);
+        } else { /* the only shift by a register goes to the left, or to the right by a negative number */
+            y = RCC_src(S, i->b, RCC_X16);
+            if (k != RCC_V_SHL) { RCC_a3(S, 0x4b000000, 0, RCC_X16, 31, y); y = RCC_X16; }
+            RCC_a3(S, 0x4e000c00, 0, 62, y, 1 << lg);
+            RCC_a3(S, (k == RCC_V_SAR ? 0x4e204400 : 0x6e204400) | size, 0, d, x, 62);
+        }
+    } else {
+        y = RCC_src(S, i->b, 62);
+        if (k == RCC_V_MULU) { /* of what is left of the lanes when narrowed */
+            RCC_a3(S, 0x0ea12800, 0, 63, x, 0);
+            RCC_a3(S, 0x0ea12800, 0, 62, y, 0);
+            x = 63;
+            y = 62;
+        }
+        if (k == RCC_V_ANDN) { n = x; x = y; y = n; } /* bic */
+        if (!RCC_isfp(mt) && !(k >= RCC_V_AND && k <= RCC_V_ANDN) && k != RCC_V_MULU) op |= size;
+        RCC_a3(S, op, 0, d, x, y);
+    }
+    RCC_done(S, v, d);
+}
+
 static void RCC_a64ins(RCC_State *S, int v, int next) {
     static const uint32_t alu[] = {0x0b000000, 0x4b000000, 0x1b007c00, 0x0a000000, 0x2a000000, 0x4a000000, 0x1ac02000, 0x1ac02400, 0x1ac02800,
                                    0x1ac00c00, 0x1ac00800};
@@ -509,6 +570,7 @@ static void RCC_a64ins(RCC_State *S, int v, int next) {
         RCC_a64mov(S, t, d, r);
         RCC_done(S, v, d);
         return;
+    case RCC_VEC: if (RCC_EXT_VECTORS) RCC_a64vec(S, v, d); return;
     case RCC_LEA:
         m = RCC_aaddr(S, i, -1);
         if (m.idx >= 0) RCC_a3(S, 0x8b000000u, 0, d, m.base, m.idx);
@@ -582,7 +644,7 @@ static void RCC_a64ins(RCC_State *S, int v, int next) {
         RCC_Ins *c = RCC_I(i->c);
         t = RCC_alg(i->mt);
         m = RCC_aaddr(S, i, t);
-        if ((c->op == RCC_ICONST || (c->op == RCC_FCONST && i->mt != RCC_LD)) && !c->imm) { RCC_amem(S, 0, t, 0, 31, &m); return; }
+        if ((c->op == RCC_ICONST || (c->op == RCC_FCONST && i->mt < RCC_LD)) && !c->imm) { RCC_amem(S, 0, t, 0, 31, &m); return; }
         r = RCC_isfp(c->ty) && !(c->op == RCC_FCONST && i->mt == RCC_F32) ? 63 : RCC_X30;
         r = RCC_src(S, i->c, r);
         RCC_amem(S, 0, t, r >= 32, r, &m);
@@ -679,5 +741,5 @@ static int RCC_a64okaddr(int idx, int sc, int64_t disp, int size) {
 
 static const uint8_t RCC_a64iord[] = {9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 255};
 static const uint8_t RCC_a64ford[] = {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 255};
-static const RCC_Arch RCC_a64 = {RCC_a64iord, RCC_a64ford, 0x0000ff001ff80000, RCC_a64clobbers, RCC_a64fold, RCC_a64okaddr, RCC_a64mov, RCC_a64leaf, RCC_a64ins,
-                                 RCC_a64prologue, RCC_a64finish, {RCC_X16, RCC_X17}, {63, 62}};
+static const RCC_Arch RCC_a64 = {RCC_a64iord, RCC_a64ford, 0x0000ff001ff80000, 0x1ff80000, RCC_a64clobbers, RCC_a64fold, RCC_a64okaddr, RCC_a64mov, RCC_a64leaf, RCC_a64ins,
+                                 RCC_a64prologue, RCC_a64finish, RCC_a64vop, {RCC_X16, RCC_X17}, {63, 62}};

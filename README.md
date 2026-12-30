@@ -157,16 +157,20 @@ What nests too deeply is an error. The limit suits a thread with 8 MiB of stack,
 
 - C++23: characters by name (`\N{...}`), whose table would add hundreds of KiB, and the
   optional types of `<stdfloat>`.
-- C++26: some corners of reflection, such as reflections of local variables and structured
-  bindings, and some wrong uses of it that should be errors. The library is the installed
-  one: `<meta>` is built in, other new headers are there if libstdc++ or libc++ has them,
-  except `<simd>`, which needs vector types with libstdc++.
+- C++26: some corners of reflection, and some wrong uses of it that should be errors. The
+  library is the installed one: `<meta>` is built in, other new headers are there if
+  libstdc++ or libc++ has them. libstdc++ has `<simd>` only for x86-64.
+- Vector types (`vector_size`) and `<simd>` use SSE2 or NEON instructions, 16 bytes at a time. What
+  has none is computed one element at a time: division of integers, a different shift for
+  each element, conversions between elements of different sizes, and vectors of less than
+  8 bytes. Loops are not turned into vector code. Vectors are passed to functions as g++ does
+  (clang++ differs from it for less than 8 and more than 16 bytes). There are no `<immintrin.h>` intrinsics.
 - C++98: `export` in front of templates is ignored, with a warning.
 - Some wrong programs compile: errors in functions that are never used, and some
   wrong uses of `consteval` functions and friends.
 - The constraints of templates are not part of the names in object files, so two that differ
   only in those can clash with each other, and with objects of the newest g++.
-- Extensions: vector types, decimal types, `ifunc`, conversions from member function pointers to
+- Extensions: decimal types, `ifunc`, conversions from member function pointers to
   functions, local labels, user-defined literals of the GNU kinds; and
   variable-length arrays.
 - Rare corners of the language: `make test-rxx` compares with g++; of GCC's own

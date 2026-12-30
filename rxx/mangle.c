@@ -291,6 +291,13 @@ static void RCC_mgtype(RCC_State *S, RCC_Mg *m, const RCC_Type *t) {
         RCC_mgadd(m, t);
         return;
     }
+    if (t->xk == RCC_XK_VEC) {
+        if (RCC_mgsub(S, m, t)) return;
+        RCC_mgs(S, m, RCC_fmt(S, "Dv%d_", (int)t->len));
+        RCC_mgtype(S, m, t->base);
+        RCC_mgadd(m, t);
+        return;
+    }
     if (t->kind != RCC_DEPENDENT && t->xk && t->xk <= RCC_XK_NULLPTR) { RCC_mgs(S, m, xcodes[t->xk]); return; }
     if (t->td && t->td->from && t->td->from->d->name == S->x->y_cplx) {
         if (RCC_mgsub(S, m, t)) return;

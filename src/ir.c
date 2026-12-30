@@ -10,7 +10,8 @@
    receives a struct result + 1, whose pieces are the arg records after the
    arguments, up to one with reg -1. RET b,c=result records. PHI b=pool index
    c=count, in predecessor order. SWITCH a=index, BR a=condition, IGOTO a=address;
-   successors are in the block. SELECT a=condition b,c=values. */
+   successors are in the block. SELECT a=condition b,c=values. FCONST imm=bits,
+   but LD: a=symbol of the bytes, V128: a=the same, or 0: imm twice. */
 
 #define RCC_I(v) (&S->f->ins[v])
 
@@ -268,8 +269,9 @@ static int RCC_lowbits(RCC_State *S, int v, int n) {
     }
 }
 
-static int RCC_simplify(RCC_State *S, RCC_Ins *t) {
+static int RCC_vecsimplify(RCC_State *S, RCC_Ins *t);
 
+static int RCC_simplify(RCC_State *S, RCC_Ins *t) {
     int op = t->op, ty = t->ty, ok, n;
     RCC_Ins *a, *b, *c;
     int64_t k;
@@ -278,6 +280,7 @@ static int RCC_simplify(RCC_State *S, RCC_Ins *t) {
         if (a->op == RCC_ICONST && !a->imm) return RCC_leaf(S, RCC_FCONST, ty, 0, 0);
         return a->op == RCC_BITCAST && RCC_I(a->a)->ty == ty ? a->a : 0;
     }
+    if (RCC_EXT_VECTORS && op == RCC_VEC) return RCC_vecsimplify(S, t);
     if (op < RCC_ADD || op > RCC_TRUNC || (op >= RCC_FADD && op <= RCC_FSQRT)) return 0;
     a = RCC_I(t->a);
     if (S->opt && (op == RCC_TRUNC || op == RCC_ZX8 || op == RCC_ZX16 || op == RCC_SX8 || op == RCC_SX16) && a->op != RCC_ICONST) {
@@ -449,6 +452,89 @@ static void RCC_store(RCC_State *S, int mt, int a, int64_t off, int v, int fl) {
     t.imm = off;
     t.fl = (uint8_t)fl;
     RCC_raw(S, &t);
+}
+
+/* ---- vectors ---- */
+
+static int RCC_vecop(RCC_State *S, int k, int mt, int ty, int a, int b, int64_t imm) {
+    RCC_Ins t;
+    memset(&t, 0, sizeof t);
+    t.op = RCC_VEC;
+    t.sc = (uint8_t)k;
+    t.mt = (uint8_t)mt;
+    t.ty = (uint8_t)ty;
+    t.a = a;
+    t.b = b;
+    t.imm = imm;
+    return RCC_emit(S, &t);
+}
+
+/* A constant that is the same 8 bytes twice. */
+static int RCC_veck(RCC_State *S, int64_t v) { return RCC_leaf(S, RCC_FCONST, RCC_V128, 0, v); }
+
+static int RCC_isveck(const RCC_Ins *i, int64_t v) { return i->op == RCC_FCONST && !i->a && i->imm == v; }
+
+/* The low n bytes of v, repeated. */
+static int64_t RCC_repeat(int64_t v, int n) {
+    uint64_t u = (uint64_t)v;
+    for (; n < 8; n *= 2) u = (u & ~(uint64_t)0 >> (64 - n * 8)) | u << n * 8;
+    return (int64_t)u;
+}
+
+static int RCC_lanesize(int mt) { return mt == RCC_I8 ? 1 : mt == RCC_I16 ? 2 : mt == RCC_I32 || mt == RCC_F32 ? 4 : 8; }
+
+/* Is every lane of v, which has n bytes, either all ones or zero? */
+static int RCC_ismask(RCC_State *S, int v, int n, int depth) {
+    const RCC_Ins *i = RCC_I(v);
+    if (RCC_isveck(i, 0) || RCC_isveck(i, -1)) return 1;
+    if (i->op != RCC_VEC || depth > 4) return 0;
+    if (i->sc >= RCC_V_EQ && i->sc <= RCC_V_GE) return RCC_lanesize(i->mt) >= n;
+    return i->sc >= RCC_V_AND && i->sc <= RCC_V_ANDN && RCC_ismask(S, i->a, n, depth + 1) && RCC_ismask(S, i->b, n, depth + 1);
+}
+
+static int RCC_vecsimplify(RCC_State *S, RCC_Ins *t) {
+    RCC_Ins *a = RCC_I(t->a), *b = RCC_I(t->b);
+    int k = t->sc, n;
+    int64_t i = t->imm;
+    switch (k) {
+    case RCC_V_AND: case RCC_V_OR: case RCC_V_XOR:
+        if (a->op == RCC_FCONST) { n = t->a; t->a = t->b; t->b = n; a = RCC_I(t->a); b = RCC_I(t->b); }
+        if (RCC_isveck(b, k == RCC_V_AND ? -1 : 0)) return t->a;
+        if (t->a == t->b) return k == RCC_V_XOR ? RCC_veck(S, 0) : t->a;
+        if (k == RCC_V_XOR && a->op == RCC_VEC && a->sc == k && a->b == t->b && b->op == RCC_FCONST) return a->a;
+        if (k == RCC_V_AND && b->op == RCC_VEC && b->sc == RCC_V_XOR && RCC_isveck(RCC_I(b->b), -1)) { n = t->a; t->a = t->b; t->b = n; a = b; }
+        if (k == RCC_V_AND && a->op == RCC_VEC && a->sc == RCC_V_XOR && RCC_isveck(RCC_I(a->b), -1)) { t->a = a->a; t->sc = RCC_V_ANDN; }
+        return 0;
+    case RCC_V_ANDN:
+        if (a->op == RCC_VEC && a->sc == RCC_V_XOR && RCC_isveck(RCC_I(a->b), -1)) { t->a = a->a; t->sc = RCC_V_AND; return RCC_vecsimplify(S, t); }
+        return RCC_isveck(a, 0) ? t->b : 0;
+    case RCC_V_EQ: /* the opposite of what is a comparison already */
+        if (t->mt > RCC_I64 || !RCC_isveck(b, 0) || !RCC_ismask(S, t->a, RCC_lanesize(t->mt), 0)) return 0;
+        t->sc = RCC_V_XOR;
+        t->mt = RCC_I64;
+        n = RCC_veck(S, -1);
+        t->b = n;
+        return RCC_vecsimplify(S, t);
+    case RCC_V_SPLAT:
+        if (a->op != RCC_ICONST && a->op != RCC_FCONST) return 0;
+        return RCC_veck(S, RCC_repeat(a->imm, RCC_lanesize(t->mt)));
+    case RCC_V_LANE:
+        if (a->op == RCC_FCONST && !a->a) return RCC_leaf(S, RCC_FCONST, t->ty, 0, t->ty == RCC_F64 ? a->imm : (int64_t)((uint64_t)a->imm >> (i & 1) * 32 & 0xffffffff));
+        if (t->mt != RCC_F64) return 0;
+        for (; a->op == RCC_VEC && a->sc == RCC_V_INS; a = RCC_I(t->a)) {
+            if (a->imm == i) return a->b;
+            t->a = a->a;
+        }
+        return 0;
+    case RCC_V_INS: /* what was in that lane before does not matter */
+        while (a->op == RCC_VEC && a->sc == k && a->imm == i) { t->a = a->a; a = RCC_I(t->a); }
+        if (b->op != RCC_VEC || b->sc != RCC_V_LANE || b->mt != RCC_F64 || b->imm != i) return 0;
+        if (b->a == t->a) return b->a;
+        if (a->op == RCC_VEC && a->sc == k && RCC_I(a->b)->op == RCC_VEC && RCC_I(a->b)->sc == RCC_V_LANE && RCC_I(a->b)->mt == RCC_F64 &&
+            RCC_I(a->b)->a == b->a && RCC_I(a->b)->imm == a->imm) return b->a; /* put together from its own halves */
+        return 0;
+    }
+    return 0;
 }
 
 /* ---- functions ---- */

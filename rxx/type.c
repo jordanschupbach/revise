@@ -252,6 +252,7 @@ static int RCC_xcat(const RCC_Type *t) {
     if (t->dep || t->kind == RCC_DEPENDENT) return RCC_C_OTHER;
     if (t->ref) return RCC_C_REF;
     if (t->xk == RCC_XK_MEMPTR) return RCC_C_MEMPTR;
+    if (t->xk == RCC_XK_VEC) return RCC_C_OTHER;
     if (t->xk == RCC_XK_NULLPTR) return RCC_C_NULL;
     if (t->xk == RCC_XK_INFO) return RCC_C_INFO;
     if (t->isenum) return RCC_C_ENUM;
@@ -334,6 +335,7 @@ static void RCC_xtyname(RCC_State *S, RCC_Buf *b, const RCC_Type *t) {
     if (t->quals & RCC_CONST && t->kind != RCC_PTR) RCC_puts(S, b, "const ");
     if (t->quals & RCC_VOLATILE && t->kind != RCC_PTR) RCC_puts(S, b, "volatile ");
     if (t->xk == RCC_XK_MEMPTR) { RCC_xtyname(S, b, t->base); RCC_puts(S, b, " "); RCC_xtyname(S, b, t->cls); RCC_puts(S, b, "::*"); return; }
+    if (t->xk == RCC_XK_VEC) { RCC_puts(S, b, RCC_fmt(S, "__vector(%d) ", (int)t->len)); RCC_xtyname(S, b, t->base); return; }
     if (t->xk && t->kind != RCC_DEPENDENT) {
         static const char *const xn[] = {"", "wchar_t", "char16_t", "char32_t", "char8_t", "__float128", "std::meta::info", "std::nullptr_t"};
         RCC_puts(S, b, xn[t->xk]);

@@ -161,6 +161,7 @@ static int RCC_xsatisfied(RCC_State *S, RCC_Tok *p, RCC_Tok *e) {
         } else {
             RCC_xpushfn(S);
             RCC_xevalfn(S);
+            S->x->c.uneval = 0;
             n = RCC_xbinexpr(S, RCC_binprec(RCC_T_LAND));
             if (S->tok.k == '?') { RCC_xseek(S, p); n = RCC_xassigncond(S); }
             r = RCC_xconstant(S, RCC_xbool(S, n), S->x->t_bool, &g) && g.v;

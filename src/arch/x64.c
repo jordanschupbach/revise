@@ -93,6 +93,12 @@ static void RCC_x64mov(RCC_State *S, int ty, int dst, int src) {
         RCC_xrm(S, 0xdb, 0, 7, &m, 0, 0);
         return;
     }
+    if (ty == RCC_V128) {
+        if (src < 0) { m = RCC_xmem(RCC_RBP, src); src = dst < 0 ? RCC_X1 : dst; RCC_xrm(S, 0x0f28, 0, src, &m, 0, 0); }
+        if (dst < 0) { m = RCC_xmem(RCC_RBP, dst); RCC_xrm(S, 0x0f29, 0, src, &m, 0, 0); }
+        else if (dst != src) RCC_xrr(S, 0x0f28, 0, dst, src, 0);
+        return;
+    }
     if (src < 0 && dst < 0) {
         m = RCC_xmem(RCC_RBP, src);
         RCC_xrm(S, 0x8b, 1, RCC_RCX, &m, 0, 0);
@@ -126,6 +132,14 @@ static void RCC_x64leaf(RCC_State *S, int dst, int v) {
             RCC_xrm(S, 0xdb, 0, 5, &m, 0, 0);
             m = RCC_xmem(RCC_RBP, dst);
             RCC_xrm(S, 0xdb, 0, 7, &m, 0, 0);
+            return;
+        }
+        if (i->ty == RCC_V128) {
+            int r = dst < 0 ? RCC_X1 : dst;
+            if (!i->a && !i->imm) RCC_xrr(S, 0x0f57, 0, r, r, 0);
+            else if (!i->a && i->imm == -1) RCC_xrr(S, 0x660f76, 0, r, r, 0);
+            else { m = RCC_xsym(RCC_fcsym(S, i), 0); RCC_xrm(S, 0x0f28, 0, r, &m, 0, 0); }
+            RCC_x64mov(S, RCC_V128, dst, r);
             return;
         }
         if (dst < 0) {
@@ -196,7 +210,7 @@ static RCC_Mem RCC_x64addr(RCC_State *S, const RCC_Ins *i, int s1, int s2) {
 static int RCC_x64rm(RCC_State *S, int v, RCC_Mem *m, int s) {
     RCC_Ins *i = RCC_I(v);
     if (i->fl & RCC_FOLDED && i->op == RCC_LOAD) { *m = RCC_x64addr(S, i, s, s); return 1; }
-    if (i->op == RCC_FCONST && i->imm && i->ty != RCC_LD) { *m = RCC_xsym(RCC_fcsym(S, i), 0); return 1; }
+    if (i->op == RCC_FCONST && (i->imm || i->a) && i->ty != RCC_LD) { *m = RCC_xsym(RCC_fcsym(S, i), 0); return 1; }
     if (!RCC_isleaf(i->op) && S->loc[v] < 0) { *m = RCC_xmem(RCC_RBP, S->loc[v]); return 1; }
     return 0;
 }
@@ -440,7 +454,7 @@ static void RCC_x64call(RCC_State *S, int v) {
             RCC_Mem m = RCC_xmem(RCC_RBP, base + g->off);
             int mt = g->ty;
             if (g->reg == -2) RCC_xrm(S, 0xdb, 0, 7, &m, 0, 0); /* fstp */
-            else if (g->reg >= 32) RCC_xrm(S, mt == RCC_F32 ? 0xf30f11 : 0xf20f11, 0, g->reg, &m, 0, 0);
+            else if (g->reg >= 32) RCC_xrm(S, mt == RCC_F32 ? 0xf30f11 : mt == RCC_F64 ? 0xf20f11 : 0x0f11, 0, g->reg, &m, 0, 0);
             else RCC_xrm(S, 0x89, 1, g->reg, &m, 0, 0);
         }
     } else if (i->ty == RCC_LD) {
@@ -646,6 +660,88 @@ static int RCC_x64to(RCC_State *S, int v, int r) {
     return r;
 }
 
+/* The last byte of the opcode for a vector operation, or 0. */
+static int RCC_x64vop(int k, int mt) {
+    static const uint8_t ops[][6] = { /* lanes of I8, I16, I32, I64, F32, F64 */
+        {0xfc, 0xfd, 0xfe, 0xd4, 0x58, 0x58}, {0xf8, 0xf9, 0xfa, 0xfb, 0x5c, 0x5c}, {0, 0xd5, 0, 0, 0x59, 0x59}, {0, 0, 0, 0, 0x5e, 0x5e}, /* ADD to DIV */
+        {0, 0, 0, 0xdb}, {0, 0, 0, 0xeb}, {0, 0, 0, 0xef}, {0, 0, 0, 0xdf}, /* AND to ANDN */
+        {0x74, 0x75, 0x76, 0, 0xc2, 0xc2}, {0x64, 0x65, 0x66, 0, 0xc2, 0xc2}, {0, 0, 0, 0, 0xc2, 0xc2}, {0, 0, 0, 0xf4}, /* EQ, GT, GE, MULU */
+        {0, 0xf1, 0xf2, 0xf3}, {0, 0xd1, 0xd2, 0xd3}, {0, 0xe1, 0xe2}, {0, 0, 0, 0x73}, {0, 0, 0, 0x73}, /* SHL to BSHR */
+        {0x6e, 0x6e, 0x6e, 0x6e, 0x6e, 0x6e}, {0, 0, 0, 0, 0x70, 0x70}, {0, 0, 0, 0, 0, 0x6c}, {0, 0, 0x70}, {0, 0, 0xc6}, /* SPLAT to SHUF2 */
+        {0, 0x63}, {0, 0, 0x5b, 0, 0x5b}, {0xd7, 0, 0, 0, 0x50, 0x50}}; /* PACK, CVT, MASK */
+    return ops[k][mt >= RCC_F32 ? mt - 4 : mt / 2];
+}
+
+/* op with an xmm destination, any source, and a byte that follows unless it is negative */
+static void RCC_x64vop1(RCC_State *S, int op, int d, int v, int s, int byte) {
+    RCC_Mem m;
+    if (RCC_x64rm(S, v, &m, s)) RCC_xrm(S, op, 0, d, &m, byte >= 0, 0); /* values in memory are aligned */
+    else RCC_xrr(S, op, 0, d, RCC_src(S, v, s), 0);
+    if (byte >= 0) RCC_BYTE(byte);
+}
+
+static void RCC_x64vec(RCC_State *S, int v) {
+    RCC_Ins *i = RCC_I(v);
+    int k = i->sc, mt = i->mt, op = 0x0f00 | RCC_x64vop(k, mt), x = i->a, y = i->b, d = RCC_dst(S, v, RCC_X0), n = (int)i->imm, r;
+    if (mt != RCC_F32 && !(k == RCC_V_SHUF2 || (k == RCC_V_CVT && mt == RCC_I32))) op |= 0x660000;
+    switch (k) {
+    case RCC_V_SPLAT:
+        if (RCC_isfp(RCC_I(x)->ty)) RCC_x64to(S, x, d);
+        else RCC_xrr(S, op, mt == RCC_I64, d, RCC_src(S, x, RCC_RAX), 0);
+        if (mt == RCC_I64 || mt == RCC_F64) { RCC_xrr(S, 0x660f6c, 0, d, d, 0); break; }
+        if (mt == RCC_I8) RCC_xrr(S, 0x660f60, 0, d, d, 0);
+        if (mt <= RCC_I16) { RCC_xrr(S, 0xf20f70, 0, d, d, 0); RCC_BYTE(0); }
+        RCC_xrr(S, 0x660f70, 0, d, d, 0);
+        RCC_BYTE(0);
+        break;
+    case RCC_V_LANE:
+        r = RCC_src(S, x, RCC_X0);
+        if (!n) { RCC_x64mov(S, RCC_V128, d, r); break; }
+        RCC_xrr(S, 0x660f70, 0, d, r, 0);
+        RCC_BYTE(mt == RCC_F64 ? 0xee : n);
+        break;
+    case RCC_V_INS:
+        if (!n && RCC_isveck(RCC_I(x), 0)) { RCC_xrr(S, 0xf30f7e, 0, d, RCC_src(S, y, RCC_X1), 0); break; } /* clears the rest */
+        if (!RCC_isleaf(RCC_I(y)->op) && S->loc[y] == d) d = RCC_X0;
+        RCC_x64to(S, x, d);
+        RCC_xrr(S, n ? 0x660f6c : 0xf20f10, 0, d, RCC_src(S, y, RCC_X1), 0);
+        break;
+    case RCC_V_SHUF: case RCC_V_CVT:
+        if (mt == RCC_F32) op = 0xf30f5b; /* truncates */
+        RCC_x64vop1(S, op, d, x, RCC_X0, k == RCC_V_SHUF ? n : -1);
+        break;
+    case RCC_V_BSHL: case RCC_V_BSHR:
+        RCC_x64to(S, x, d);
+        RCC_xrr(S, op, 0, k == RCC_V_BSHL ? 7 : 3, d, 0);
+        RCC_BYTE(n);
+        break;
+    case RCC_V_SHL: case RCC_V_SHR: case RCC_V_SAR:
+        RCC_x64to(S, x, d);
+        if (RCC_I(y)->op == RCC_ICONST) {
+            RCC_xrr(S, mt == RCC_I16 ? 0x660f71 : mt == RCC_I32 ? 0x660f72 : 0x660f73, 0, k == RCC_V_SHL ? 6 : k == RCC_V_SHR ? 2 : 4, d, 0);
+            RCC_BYTE(RCC_I(y)->imm & 63);
+        } else {
+            RCC_xrr(S, 0x660f6e, 0, RCC_X1, RCC_src(S, y, RCC_RAX), 0);
+            RCC_xrr(S, op, 0, d, RCC_X1, 0);
+        }
+        break;
+    case RCC_V_MASK:
+        d = RCC_dst(S, v, RCC_RAX);
+        RCC_xrr(S, op, 0, d, RCC_src(S, x, RCC_X0), 0);
+        break;
+    default:
+        if (RCC_isfp(mt) && (k == RCC_V_GT || k == RCC_V_GE)) { r = x; x = y; y = r; } /* there is only "less" */
+        if (!RCC_isleaf(RCC_I(y)->op) && S->loc[y] == d && y != x) {
+            if (k == RCC_V_ADD || k == RCC_V_MUL || (k >= RCC_V_AND && k <= RCC_V_XOR) || k == RCC_V_EQ || k == RCC_V_MULU) { r = x; x = y; y = r; }
+            else d = RCC_X0;
+        }
+        RCC_x64to(S, x, d);
+        /* comparisons: 0 equal, 1 less, 2 less or equal */
+        RCC_x64vop1(S, op, d, y, RCC_X1, k == RCC_V_SHUF2 ? n : RCC_isfp(mt) && k >= RCC_V_EQ ? k - RCC_V_EQ : -1);
+    }
+    RCC_done(S, v, d);
+}
+
 static void RCC_x64ins(RCC_State *S, int v, int next) {
     static const uint8_t grp[] = {0, 5, 0, 4, 1, 6}; /* ADD SUB MUL AND OR XOR */
     RCC_Func *f = S->f;
@@ -804,6 +900,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         return;
     }
     case RCC_I2F: case RCC_U2F: case RCC_F2I: case RCC_F2U: case RCC_F2F: RCC_x64convert(S, v); return;
+    case RCC_VEC: if (RCC_EXT_VECTORS) RCC_x64vec(S, v); return;
     case RCC_BITCAST:
         t = RCC_I(i->a)->ty;
         r = RCC_src(S, i->a, RCC_isfp(t) ? RCC_X0 : RCC_RAX);
@@ -899,7 +996,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         RCC_done(S, v, d);
         return;
     case RCC_LOAD: {
-        static const int ops[] = {0, 0x0fbe, 0x0fb6, 0x0fbf, 0x0fb7, 0x8b, 0x8b, 0x8b, 0xf30f10, 0xf20f10, 0xdb};
+        static const int ops[] = {0, 0x0fbe, 0x0fb6, 0x0fbf, 0x0fb7, 0x8b, 0x8b, 0x8b, 0xf30f10, 0xf20f10, 0xdb, 0x0f10};
         m = RCC_x64addr(S, i, RCC_RAX, RCC_RCX);
         if (i->ty == RCC_LD) { RCC_xrm(S, 0xdb, 0, 5, &m, 0, 0); RCC_fstp(S, v); return; }
         d = S->loc[v] == RCC_NOLOC || S->loc[v] < 0 ? (RCC_isfp(i->ty) ? RCC_X0 : RCC_RAX) : S->loc[v];
@@ -913,7 +1010,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         m = RCC_x64addr(S, i, RCC_RAX, RCC_RCX);
         if (i->mt == RCC_LD) { RCC_fld(S, i->c); RCC_xrm(S, 0xdb, 0, 7, &m, 0, 0); return; }
         t = i->mt;
-        if ((c->op == RCC_ICONST && (t != RCC_I64 || c->imm == (int32_t)c->imm)) || (c->op == RCC_FCONST && (t == RCC_F32 || !c->imm))) {
+        if ((c->op == RCC_ICONST && (t != RCC_I64 || c->imm == (int32_t)c->imm)) || (c->op == RCC_FCONST && t != RCC_V128 && (t == RCC_F32 || !c->imm))) {
             p = t <= RCC_U8 ? 1 : t <= RCC_U16 ? 2 : 4;
             if (p == 2) RCC_BYTE(0x66);
             RCC_xrm(S, p == 1 ? 0xc6 : 0xc7, t == RCC_I64 || t == RCC_F64, 0, &m, p, 0);
@@ -931,7 +1028,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
             RCC_src(S, i->c, r);
         }
         if (t == RCC_I16 || t == RCC_U16) RCC_BYTE(0x66);
-        RCC_xrm(S, t == RCC_F32 ? 0xf30f11 : t == RCC_F64 ? 0xf20f11 : t <= RCC_U8 ? 0x88 : 0x89, t == RCC_I64, r, &m, 0, t <= RCC_U8);
+        RCC_xrm(S, t == RCC_F32 ? 0xf30f11 : t == RCC_F64 ? 0xf20f11 : t == RCC_V128 ? 0x0f11 : t <= RCC_U8 ? 0x88 : 0x89, t == RCC_I64, r, &m, 0, t <= RCC_U8);
         return;
     }
     case RCC_PARAM:
@@ -1055,6 +1152,6 @@ static int RCC_x64fold(RCC_State *S, RCC_Ins *i, int k) {
 
 static int RCC_x64okaddr(int idx, int sc, int64_t disp, int size) { (void)idx; (void)sc; (void)disp; (void)size; return 1; }
 
-#define RCC_X64FNS RCC_x64clobbers, RCC_x64fold, RCC_x64okaddr, RCC_x64mov, RCC_x64leaf, RCC_x64ins, RCC_x64prologue, RCC_x64finish
-static const RCC_Arch RCC_x64sysv = {RCC_x64iord, RCC_x64ford, 0xf008, RCC_X64FNS, {0, 1}, {47, 46}};
-static const RCC_Arch RCC_x64win = {RCC_x64winiord, RCC_x64winford, 0xffc000000000f0c8, RCC_X64FNS, {0, 1}, {36, 37}};
+#define RCC_X64FNS RCC_x64clobbers, RCC_x64fold, RCC_x64okaddr, RCC_x64mov, RCC_x64leaf, RCC_x64ins, RCC_x64prologue, RCC_x64finish, RCC_x64vop
+static const RCC_Arch RCC_x64sysv = {RCC_x64iord, RCC_x64ford, 0xf008, 0, RCC_X64FNS, {0, 1}, {47, 46}};
+static const RCC_Arch RCC_x64win = {RCC_x64winiord, RCC_x64winford, 0x0000ffc00000f0c8, 0x0000ffc000000000, RCC_X64FNS, {0, 1}, {36, 37}};

@@ -180,6 +180,7 @@ static RCC_Type *RCC_xenumspec(RCC_State *S) {
             S->x->c.sc = old;
         }
         e->val = v;
+        e->alt = d;
         e->next = list;
         list = e;
         RCC_xaddname(S, es, e, e->name);
@@ -191,7 +192,7 @@ static RCC_Type *RCC_xenumspec(RCC_State *S) {
         if (!RCC_accept(S, ',')) break;
         if (S->tok.k == '}') RCC_since(S, S->tok.loc, 9999, 2011, 1, "a comma after the last enumerator");
     }
-    for (e = list; e; e = e->next) e->ty = t;
+    for (e = list; e; e = e->next) { e->ty = t; e->alt = NULL; }
     S->x->c.sc = in;
     if (id.qual && d->sc->cls) d->sc->cls->curacc = acc;
     RCC_expect(S, '}');
@@ -221,7 +222,7 @@ static RCC_Type *RCC_xdecltypespec(RCC_State *S) {
     S->x->dend = p + p[-1].len - 1; /* the result of a call just before it may have an incomplete type */
     S->x->c.uneval = 1;
     S->x->c.nogt = 0;
-    if ((p->k == RCC_T_ID || p->k == RCC_T_SCOPE || (p->k == '[' && p[1].k == ':')) && !S->x->c.dep) { /* a name alone: its declared type */
+    if ((p->k == RCC_T_ID || p->k == RCC_T_SCOPE || (p->k == '[' && p[1].k == ':') || (p->k == RCC_K_template && p[1].k == '[')) && !S->x->c.dep) { /* a name alone: its declared type */
         RCC_Id id;
         if (RCC_xid(S, &id, 0, NULL, NULL) && S->tok.k == ')' && !id.ty && !id.dep && id.l.d && (id.l.d->kind == RCC_D_LOCAL || id.l.d->kind == RCC_D_VAR || id.l.d->kind == RCC_D_FIELD || id.l.d->kind == RCC_D_BIND) && id.l.d->ty && id.l.d->ty->xk != RCC_XK_AUTO) {
             t = id.l.d->ty;
@@ -563,6 +564,10 @@ static void RCC_xparams(RCC_State *S, RCC_Dcl *dc, int *variadic) {
             }
         } else {
             p = RCC_xparam(S, &pk);
+            if (p->ty == RCC_VOID_T(S) && !p->name && !dc->parms && S->tok.k == ')') { /* the same as (void), but not for a template parameter */
+                RCC_Look l;
+                if (st->k != RCC_T_ID || !RCC_xlookup(S, st->u.id, &l) || !l.d || !l.d->sc || l.d->sc->kind != RCC_S_TPARM) break;
+            }
             if (p->ty->kind == RCC_VOID) RCC_error(S, p->loc, "parameter has type void");
             p->d = RCC_newdecl(S, RCC_D_LOCAL, p->name, p->ty);
             p->d->leaffn = S->fnid;
@@ -892,6 +897,7 @@ static void RCC_xdeclarator(RCC_State *S, RCC_Type *t, RCC_Dcl *dc, RCC_Decl *a)
     memset(dc, 0, sizeof *dc);
     dc->member = (uint8_t)member;
     RCC_xdeclarator1(S, t, dc, a);
+    if (a && a->vecsize && a->kind < 100) { dc->ty = RCC_xvecof(S, dc->ty, a->vecsize, dc->loc); a->vecsize = 0; }
 }
 
 static RCC_Type *RCC_xtypeid(RCC_State *S) {
@@ -1417,6 +1423,7 @@ static void RCC_xtypedefs(RCC_State *S, RCC_Dcl *dc, RCC_Decl *a) {
     }
     if ((RCC_isrec(t) || t->isenum) && t->td && !t->td->name && !t->quals) { t->td->name = dc->id.y; if (t->td->ns && t->isenum) t->td->ns->name = dc->id.y; if (RCC_xclsof(t)) RCC_xclsof(t)->sc->name = dc->id.y; } /* gives an unnamed type its name */
     if (a->mode) t = RCC_modetype(S, t, a->mode);
+    if (a->vecsize) t = RCC_xvecof(S, t, a->vecsize, dc->loc);
     d = RCC_xnewdecl(S, RCC_D_TYPEDEF, dc->id.y, t);
     d->loc = dc->loc;
     d->align = a->align;
@@ -1444,7 +1451,7 @@ static RCC_Scp *RCC_xnsopen(RCC_State *S, RCC_Sym *y, int inl) {
     RCC_Sym *k = y ? y : RCC_intern(S, " anon");
     RCC_Name *n = RCC_xentry(S, up, k, 0);
     RCC_Decl *d;
-    if (n && n->d && n->d->kind == RCC_D_NS) return n->d->ns;
+    if (n && n->d && n->d->kind == RCC_D_NS) { if (y && RCC_POS(S)[-1].k == ']') RCC_xagain(S, n->d, S->tok.loc, NULL); return n->d->ns; }
     if (y) { /* it may be in an inline namespace */
         RCC_Look l;
         memset(&l, 0, sizeof l);
@@ -1787,7 +1794,10 @@ static void RCC_xanonvar(RCC_State *S, RCC_Cls *u, RCC_Decl *a) {
         d->is_static = d->defined = 1;
         d->loc = loc;
         if (S->x->c.local) { d->sc = RCC_xfnscope(S); RCC_xstaticlocal(S, d); }
-        else { RCC_xstaticvar(S, d); RCC_xneed(S, d); }
+        else {
+            d->sc = S->x->c.sc;
+            if (S->std >= 2026) RCC_xaddname(S, d->sc, d, d->name); /* only for reflection */
+            RCC_xstaticvar(S, d); RCC_xneed(S, d); }
     }
     RCC_xanonnames(S, u, u, d);
 }
@@ -1803,11 +1813,14 @@ static void RCC_xevalblock(RCC_State *S) {
     if (!S->x->c.dep) {
         m = RCC_xmemo(S, at[0]);
         if (!*m) { RCC_Decl *d = RCC_newdecl(S, RCC_D_SET, NULL, NULL); d->start = RCC_xmaketoks(S, "static_assert ( ( [ ] ( ) static consteval -> void @ ( ) , true ) ) ;", at, at[0]->loc); *RCC_xmemo(S, at[0]) = d; m = RCC_xmemo(S, at[0]); }
-        RCC_xseek(S, (*m)->start);
-        S->x->evalblk = 1;
-        S->x->inblk++;
-        RCC_xstaticassert(S);
-        S->x->inblk--;
+        if (!(*m)->defined) { /* once, even if the function around it is parsed again */
+            RCC_xseek(S, (*m)->start);
+            S->x->evalblk = 1;
+            S->x->inblk++;
+            RCC_xstaticassert(S);
+            S->x->inblk--;
+            (*RCC_xmemo(S, at[0]))->defined = 1;
+        }
     }
     RCC_xseek(S, e);
 }
@@ -1838,6 +1851,7 @@ static void RCC_xsimpledecl(RCC_State *S) {
         if (!first) S->x->c.defer = !S->x->c.local && !S->x->c.noacc && S->x->c.sc->kind == RCC_S_NS;
         RCC_xdeclarator(S, base, &dc, &b);
         RCC_xattrs(S, &b);
+        if (b.vecsize) { dc.ty = RCC_xvecof(S, dc.ty, b.vecsize, dc.loc); b.vecsize = 0; }
         if (S->x->c.defer) RCC_xaccdone(S, &dc.id, nacc);
         if (dc.nauto && !S->x->c.local && first) { RCC_xabbrev(S, st); return; }
         if (dc.id.sp == 200) { if (dc.ty->kind != RCC_FUNC || dc.ty->base->kind == RCC_VOID || !RCC_xisclass(dc.ty->base)) RCC_error(S, dc.loc, "invalid declaration"); RCC_xguide(S, &dc, &b, NULL); return; }

@@ -524,6 +524,7 @@ static void RCC_xgeninto(RCC_State *S, RCC_Node *n, RCC_Adr d) {
     }
     case RCC_N_XAGG: {
         RCC_Clean *m = S->x->fn.cl;
+        if (t->xk == RCC_XK_VEC && RCC_xvecok(S) && RCC_xgenvec(S, n, d)) return;
         if (n->sub) RCC_xzero(S, d, RCC_xclrsize(S, t));
         if (n->c) RCC_store(S, RCC_I64, RCC_slotaddr(S, (int)n->c->u.i), 0, RCC_adrval(S, d), 0);
         for (e = n->b; e; e = e->next) {
@@ -730,6 +731,7 @@ static int RCC_xgen(RCC_State *S, RCC_Node *n) {
         RCC_xgenlet(S, n);
         return S->cur ? RCC_gen(S, n->b) : 0;
     case RCC_N_XFULL: return RCC_xfullexpr(S, n->a);
+    case RCC_N_XSIMD: return !RCC_xvecok(S) ? RCC_gen(S, n->b) : RCC_vecop(S, RCC_V_MASK, RCC_xlanety(S, n->a->ty), RCC_I32, RCC_xvecpart(S, n->a, 0, 16), 0, 0);
     case RCC_N_XAWAIT: RCC_xgenawait(S, n); return 0;
     case RCC_N_XDTOR:
         { RCC_Clean *m = S->x->fn.cl;

@@ -232,13 +232,22 @@ static void RCC_xoptfn(RCC_State *S, RCC_Decl *d) {
     S->f = f;
     for (v = 1; v < f->nins; v++)
         if ((e = RCC_xcallee(S, &f->ins[v])) != NULL && e->ir && !e->irdone) { RCC_xoptfn(S, e); S->f = f; }
+    /* nothing is evaluated by the compiler any more: 'if consteval' and the like are decided */
+    for (v = 1; v < f->nins; v++) if (f->ins[v].op == RCC_COPY && f->ins[v].fl & RCC_CEVAL) RCC_replace(S, v, f->ins[v].a);
     /* only where the program goes if nothing is thrown */
     stk = RCC_alloc(S, &S->tmp, (size_t)f->nblk * 2 * sizeof *stk);
     for (b = 0; b < f->nblk; b++) f->blk[b].live = 0;
     f->blk[stk[sp++] = f->entry].live = 1;
     while (sp) {
         int *p;
+        RCC_Ins *t;
         b = stk[--sp];
+        t = RCC_I(f->blk[b].last);
+        if (t->op == RCC_BR && RCC_I(v = RCC_find(S, t->a))->op == RCC_ICONST) {
+            if (!RCC_I(v)->imm) f->blk[b].succ[0] = f->blk[b].succ[1];
+            f->blk[b].succ[1] = t->a = 0;
+            t->op = RCC_JMP;
+        }
         for (i = 0; (p = RCC_succ(f, b, i)) != NULL; i++)
             if (*p && !f->blk[*p].live && !(i == 1 && RCC_I(f->blk[b].last)->op == RCC_INVOKE)) { f->blk[*p].live = 1; stk[sp++] = *p; }
         for (v = f->blk[b].first; v; v = f->ins[v].next) {
@@ -258,8 +267,15 @@ static void RCC_xoptfn(RCC_State *S, RCC_Decl *d) {
     S->f = f;
     d->calm = 1;
     for (b = f->entry; b; b = f->blk[b].next)
-        for (v = f->blk[b].first; v; v = f->ins[v].next)
+        for (i = 0, v = f->blk[b].first; v; v = f->ins[v].next) {
+            RCC_Ins *q = &f->ins[v];
+            if (q->op == RCC_STORE && !q->b && RCC_I(q->a)->op == RCC_SLOT && !f->slot[RCC_I(q->a)->a].fixed) { /* past the end of a variable: libstdc++ 16's <simd> does this */
+                int64_t at = RCC_I(q->a)->imm + q->imm;
+                if (at < 0 || at + RCC_mtsize(q->mt) > f->slot[RCC_I(q->a)->a].size) { *(i ? &f->ins[i].next : &f->blk[b].first) = q->next; continue; }
+            }
+            i = v;
             if (f->ins[v].op == RCC_CALL && RCC_xthrows(S, &f->ins[v]) && !(f->ins[v].next && RCC_I(f->ins[v].next)->op == RCC_INVOKE)) d->calm = 0;
+        }
     S->f = NULL;
     RCC_reset(&S->tmp);
 }

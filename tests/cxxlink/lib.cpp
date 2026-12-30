@@ -20,3 +20,17 @@ PER_THREAD int tls = 5; PER_THREAD std::string tlss = "thread"; const std::type_
 namespace deep { template <class T, int N> int tmpl(T (&a)[N], Color c) { return a[N - 1] + (int)c; } template int tmpl(int (&)[3], Color); }
 Method pick(int k) { return k == 1 ? &First::one : k == 2 ? &First::two : k == 3 ? &First::three : nullptr; } int use(Method m, First &f) { return m ? (f.*m)() * 10 : m == nullptr; }
 int libcount() { Holder<int> h(1); shared++; return counter() * 1000 + Holder<int>::n * 10 + alive; }
+namespace vec {
+Acc Acc::add(D2 x) const { return Acc(sum + x); }
+F4 v1(F4 a, I4 b, float c) { return a * c + __builtin_convertvector(b, F4); }
+F2 v2(F2 a, S4 b) { a[0] += b[0]; a[1] += b[3]; return a; }
+One v3(One a, int n, Derived d) { a.v = a.v * float(n) - d.v; return a; }
+Two v4(Two a, F4 b) { return {a.b + b, a.a - b}; }
+Mixed v5(Mixed m) { m.v += m.n; m.n++; return m; }
+Small v6(Small s, Pair p) { s.v += p.a * p.b; return s; }
+Both v8(Both b) { b.a += float(b.b); b.b = -b.b; return b; }
+F4 v9(F4 a, F4 b, F4 c, F4 d, F4 e, F4 f, F4 g, F4 h, F4 i, int k, F4 j) { return a + b * 2.f + c + d + e + f + g + h * 3.f + i * float(k) - j; }
+S4 v10(int n, S4 a, long long b, S4 c) { return a * short(n) + c * short(b); }
+Pair v11(Pair p, One o) { p.a[1] += o.v[2]; p.b[0] -= o.v[3]; return p; }
+float v12(int n, ...) { va_list ap; float r = 0; va_start(ap, n); for (int i = 0; i < n; i++) { F4 v = va_arg(ap, F4); double d = va_arg(ap, double); Dots o = va_arg(ap, Dots); r = r * 2 + v[0] + v[3] * float(d) + second(o); } va_end(ap); return r; }
+}

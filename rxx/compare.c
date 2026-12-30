@@ -254,7 +254,8 @@ static void RCC_ximpliciteq(RCC_State *S, RCC_Cls *c) {
     }
     dc.ty = RCC_xfunc(S, S->x->t_bool, dc.parms, 0, d->ty->fq, d->ty->scoped);
     dc.req = d->reqtok;
-    e = d->meth ? RCC_xdeclfn(S, c->sc, &dc, &a, 1) : RCC_xfriend(S, c, &dc, &a);
+    dc.xobj = a.is_static = d->xobj;
+    e = d->meth || d->xobj ? RCC_xdeclfn(S, c->sc, &dc, &a, 1) : RCC_xfriend(S, c, &dc, &a);
     e->reqst = d->reqst;
     e->ck = RCC_CK_CMP;
     e->dflt = e->is_inline = e->cexpr = e->implicit = 1;

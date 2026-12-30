@@ -39,6 +39,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
     struct RCC_Scp *sc;     /* where it was declared */ \
     struct RCC_Lctx *lc;    /* local names: the function they belong to */ \
     RCC_Sym *cleanup;       /* __attribute__((cleanup(f))) */ \
+    int64_t vecsize;        /* __attribute__((vector_size(n))), or -1: depends on a parameter */ \
     struct RCC_Lctx *blc;   /* functions: the set for the first compilation */ \
     struct RCC_Tmpl *tm;    /* a template */ \
     struct RCC_Tmpl *from; struct RCC_Targ *targs; int ntargs; /* a specialization */ \
@@ -50,6 +51,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
     struct RCC_Lam *lam;    /* the lambda whose operator() this is */ \
     RCC_Node *init;         /* template value arguments, captures */ \
     RCC_Func *cfn;          /* IR for constant evaluation */ \
+    uint8_t eltwise;        /* ... without the vector instructions there could be */ \
     struct RCC_Eh *eh;      /* handlers and landing pads */ \
     RCC_Func *ir; struct RCC_Eh *ireh; /* the function while the optimizer has it */ \
     uint8_t irdone, calm;   /* 1 optimized, 2 written; throws nothing */ \
@@ -80,6 +82,8 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 #define RCC_EXT_STATE struct RCC_XState *x; int cxxstd, cxxstrict, cxxinc[2], consem; /* -std for C++; consem: 1 ignore, 2 observe, 3 enforce, 4 quick_enforce; 0: the default */
 #define RCC_EXT_GEN(S, n) RCC_xgen(S, n)
 #define RCC_EXT_BIN(S, n, op, ty, a, b) ((S)->x && (S)->x->fn.ev ? RCC_xcheckedbin(S, n, op, ty, a, b) : RCC_bin(S, op, ty, a, b))
+#define RCC_EXT_VECTORS 1
+#define RCC_EXT_VECTY(S, t) ((t)->xk == RCC_XK_VEC ? RCC_xvecty(S, t) : 0)
 #define RCC_EXT_HEADER(S, dir, name, len) ((dir) >= (S)->cxxinc[0] ? RCC_xheader(S, name, len) : NULL)
 #define RCC_EXT_NOFOLD(S, op, t, x, y) ((S)->x && RCC_xoverflows(S, op, t, x, y))
 #define RCC_EXT_ADDR(S, n, a) RCC_xgenaddr(S, n, a)
@@ -116,7 +120,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 #define RCC_EXT_BUILTIN(S, y) ((S)->x && RCC_xhasbuiltin(y))
 #define RCC_EXT_HASATTR(S, y, v) ((S)->x && ((v) = RCC_xhasattr(y), 1))
 #define RCC_EXT_CLEANUP(S, a) do { if (!(S)->x) RCC_error(S, (S)->tok.loc, "the cleanup attribute is not supported"); if ((S)->tok.k == RCC_T_ID) (a)->cleanup = (S)->tok.u.id; RCC_next(S); } while (0)
-#define RCC_EXT_ATTR(S, y, a) if (RCC_attrname(y, "abi_tag")) RCC_xtags(S, a);
+#define RCC_EXT_ATTR(S, y, a) if (RCC_attrname(y, "abi_tag")) RCC_xtags(S, a); else if (RCC_attrname(y, "vector_size") && S->tok.k == '(') { RCC_xvecsize(S, a); return fl; }
 #define RCC_EXT_COMPACT(S, d, h, sy, seg, sym, ssym) if (!strncmp(h, "__compact_unwind", 16)) RCC_xcompact(S, d, h, sy, seg, sym, ssym);
 #define RCC_EXT_LIBS(S) RCC_xlibs(S);
 #define RCC_EXT_RUNLIBS(S) RCC_xrunlibs(S);
@@ -138,6 +142,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 
 enum { RCC_XK_NONE, RCC_XK_WCHAR, RCC_XK_CHAR16, RCC_XK_CHAR32, RCC_XK_CHAR8, RCC_XK_F128, RCC_XK_INFO /* std::meta::info, see reflect.c */, RCC_XK_NULLPTR,
        RCC_XK_MEMPTR,   /* base: the member's type; functions are a struct of two words */
+       RCC_XK_VEC,      /* a GNU vector: len elements of type base, see vector.c */
        RCC_XK_AUTO, RCC_XK_DECLAUTO,
        RCC_XK_OVL,      /* an overload set that is not resolved yet */
        RCC_XK_BRACE,    /* a braced initializer */
@@ -363,8 +368,11 @@ enum {
     RCC_N_XEXC,              /* pieces of exception handling */
     RCC_N_XAWAIT,            /* suspends the coroutine unless a; b: await_suspend(); sub: at the end */
     RCC_N_XDESIG,            /* the value a for the member b (a RCC_Sym) */
-    RCC_N_XARM               /* a, which may not be evaluated at all: its temporaries need flags */
+    RCC_N_XARM,              /* a, which may not be evaluated at all: its temporaries need flags */
+    RCC_N_XSIMD              /* in a of a XAGG: operator u.i, or RCC_SIMD_*, on the vectors a, b and c; on its own: the scalar b, from the vector a */
 };
+
+enum { RCC_SIMD_COND = 1000, RCC_SIMD_CVT, RCC_SIMD_SHUF, RCC_SIMD_PACK, RCC_SIMD_BSHL, RCC_SIMD_BSHR };
 
 typedef struct {             /* a declarator */
     RCC_Id id;               /* its name; id.y is NULL if it has none */
@@ -467,7 +475,7 @@ typedef struct { RCC_Buf b; const void *sub[256]; int nsub; const RCC_Decl *fn; 
 typedef struct { RCC_Scp *s[64]; int n; RCC_Type *seen[64]; int nseen; } RCC_Assoc; /* associated namespaces */
 typedef struct { RCC_Node **tail; int holes; RCC_Node *self; int paren; uint32_t at; } RCC_Agg; /* paren: written as T(...) */
 typedef struct { struct RCC_VTab *t; RCC_Cls *l, *m; int64_t moff; const RCC_Cls *prim[64], *seen[64]; int nprim, nseen; } RCC_VB;
-typedef union { int64_t i; float f; double d; long double l; } RCC_Val; /* constant evaluation */
+typedef union { int64_t i; float f; double d; long double l; char v[16]; } RCC_Val; /* constant evaluation */
 typedef struct { int n; int16_t reg[4]; RCC_Val v[4]; } RCC_CRet;
 
 typedef struct RCC_Refl RCC_Refl;
@@ -535,6 +543,7 @@ struct RCC_XState {
     RCC_Decl **tls; int ntls, ctls; RCC_Decl *tlsfn, *tlsg; /* thread_local variables with code to run */
     int linkc;                                 /* inside extern "C" */
     int evalc;                                 /* the next function is compiled to be evaluated */
+    int nvec, nelt;                            /* how many vector operations became instructions, and how many did not since they may be evaluated */
     const RCC_Tok *dend;                       /* the end of the decltype(...) around */
     uint32_t dloc; RCC_Decl *dfn;              /* inside a default argument: the call */
     uint8_t anybase;        /* a cast may also lead to a private base */
@@ -636,6 +645,8 @@ static void RCC_xcoffsplit(RCC_State *S);
 static int RCC_xcoffsecs(RCC_State *S, RCC_Buf *sym, RCC_Buf *str, int n);
 static void RCC_xlibs(RCC_State *S);
 static void RCC_xtags(RCC_State *S, RCC_Decl *a);
+static void RCC_xvecsize(RCC_State *S, RCC_Decl *a);
+static int RCC_xvecty(RCC_State *S, const RCC_Type *t);
 static void RCC_xfree(RCC_State *S);
 static void RCC_xunit(RCC_State *S);
 static void RCC_xsourcefile(RCC_State *S, const char *path);

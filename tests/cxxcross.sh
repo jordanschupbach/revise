@@ -29,7 +29,7 @@ arm=aarch64-unknown-linux-gnu win=x86_64-w64-mingw32
 if have qemu-aarch64 $arm-g++; then
     A=$(incs $arm-g++) L=$(cd "$(dirname "$($arm-g++ -print-file-name=libstdc++.so.6)")" && pwd)
     export RCC_ARM64_LINUX_CXX_INCLUDE_PATH=${RCC_ARM64_LINUX_CXX_INCLUDE_PATH:-$A} RCC_ARM64_LINUX_LIBRARY_PATH=$RCC_ARM64_LINUX_LIBRARY_PATH:$L RCC_ARM64_LINUX_RPATH=${RCC_ARM64_LINUX_RPATH:-$L}
-    REF=$arm-g++ suite linux-arm64 --target=aarch64-linux qemu-aarch64 $arm-g++ || fail=1
+    REF=$arm-g++ suite linux-arm64 --target=aarch64-linux qemu-aarch64 $arm-g++ simd || fail=1 # libstdc++ 16 has <simd> only for x64
     if have clang ld64.lld; then # programs for macOS run with Linux's libstdc++ in place of libc++: see macho_run.c
         m=$dir/cxx-macos-arm64; mkdir -p "$m"
         $arm-gcc -O1 tests/macho_run.c -o "$m/macho_run" -Wl,--no-as-needed -L"$L" -lstdc++ -lgcc_s -lm -Wl,-rpath,"$L"
@@ -50,7 +50,7 @@ exec $rxx --target=aarch64-macos "\$@"
 SH
         chmod +x "$m/clang++"
         export RCC_ARM64_MACOS_CXX_INCLUDE_PATH=$RCC_ARM64_LINUX_CXX_INCLUDE_PATH RCC_ARM64_MACOS_INCLUDE_PATH=$RCC_ARM64_LINUX_INCLUDE_PATH RCC_ARM64_MACOS_LIBRARY_PATH=$m
-        REF= suite macos-arm64 "--target=aarch64-macos -D__Float32x4_t=float -D__Float64x2_t=float -D_GNU_SOURCE" "qemu-aarch64 $m/macho_run" "$m/clang++" "new2 projects1" || fail=1
+        REF= suite macos-arm64 "--target=aarch64-macos -D__Float32x4_t=float -D__Float64x2_t=float -D_GNU_SOURCE" "qemu-aarch64 $m/macho_run" "$m/clang++" "new2 projects1 simd" || fail=1
     else echo "macos-arm64: skipped (needs clang and ld64.lld)"; fi
 else echo "linux-arm64, macos-arm64: skipped (need $arm-g++ and qemu-aarch64)"; fi
 if have wine $win-g++; then

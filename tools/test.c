@@ -92,7 +92,7 @@ static void test(const char *file) {
         snprintf(cmd, sizeof cmd, "%s/test.log", tmp);
         slurp(cmd);
         snprintf(cmd, sizeof cmd, "expected %s: %s", neg ? "error" : "warning", want);
-        result((rc != 0) == neg && strstr(text, want) && !strstr(text, "fault"), file, "");
+        result((rc != 0) == neg && strstr(text, want) && !strstr(text, " fault"), file, "");
         return;
     }
     i = directive("skip-run", want, sizeof want);

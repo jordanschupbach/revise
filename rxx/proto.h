@@ -253,4 +253,22 @@ static void RCC_xemiteh(RCC_State *S, const struct RCC_Eh *e, RCC_Func *f);
 static void RCC_xwinframe(RCC_State *S, const struct RCC_Eh *e, RCC_Func *f, int size);
 static int RCC_xwritefns(RCC_State *S);
 
+/* vector.c */
+static int RCC_xisvec(const RCC_Type *t);
+static RCC_Type *RCC_xvector(RCC_State *S, RCC_Type *el, int64_t bytes, uint32_t loc);
+static RCC_Node *RCC_xvecop(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, uint32_t loc);
+static RCC_Node *RCC_xveccond(RCC_State *S, RCC_Node *c, RCC_Node *a, RCC_Node *b, uint32_t loc);
+static RCC_Node *RCC_xvecassign(RCC_State *S, int k, RCC_Node *a, RCC_Node *b, int post, uint32_t loc);
+static RCC_Node *RCC_xprval(RCC_State *S, RCC_Node *n, RCC_Type *t);
+static RCC_Type *RCC_xvecof(RCC_State *S, RCC_Type *t, int64_t bytes, uint32_t loc);
+static RCC_Node *RCC_xisknown(RCC_State *S, RCC_Node *n);
+static int RCC_xopaque(RCC_State *S, const RCC_Node *n, const RCC_Type *t);
+static RCC_Node *RCC_xcallconv(RCC_State *S, RCC_Node *n, const RCC_Id *id, uint32_t loc);
+static int RCC_xvecok(RCC_State *S);
+static int RCC_xlanety(RCC_State *S, const RCC_Type *t);
+static int RCC_xvecpart(RCC_State *S, RCC_Node *n, int64_t off, int64_t sz);
+static int RCC_xgenvec(RCC_State *S, RCC_Node *n, RCC_Adr d);
+static RCC_Node *RCC_xvecbits(RCC_State *S, RCC_Node *n, RCC_Type *t);
+static RCC_Node *RCC_xvecbuiltin(RCC_State *S, const char *n, uint32_t loc);
+
 #endif

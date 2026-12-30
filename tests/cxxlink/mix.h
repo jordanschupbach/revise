@@ -1,4 +1,5 @@
 // shared by both halves of the test: one is built by r++, the other by g++
+#include <stdarg.h>
 #include <stdio.h>
 #include <string>
 #include <vector>
@@ -35,3 +36,17 @@ int Base::*member(); int (Bottom::*method())(); int call(int (*)(int), int); lon
 template <class T> struct Spec { int f() { return 1; } static int s; }; template <class T> int Spec<T>::s = 1;
 template <> int Spec<int>::f(); template <> int Spec<int>::s; /* lib.cpp has these */
 int spec();
+namespace vec { // vectors as arguments and results (not of 32 or 4 bytes: g++ and clang++ disagree there)
+template <class T, int N> using Vec __attribute__((vector_size(N))) = T;
+typedef Vec<float, 16> F4; typedef Vec<int, 16> I4; typedef Vec<double, 16> D2; typedef Vec<float, 8> F2; typedef Vec<short, 8> S4;
+struct One { F4 v; }; struct Two { F4 a, b; }; struct Mixed { I4 v; int n; }; struct Small { F2 v; }; struct Pair { F2 a, b; }; struct Derived : One { };
+#ifdef __APPLE__ /* clang++ -O2 passes a One to "..." at an address where its va_arg does not look */
+typedef F4 Dots; inline float second(F4 v) { return v[1]; } inline Dots dots(F4 v) { return v; }
+#else
+typedef One Dots; inline float second(One o) { return o.v[1]; } inline Dots dots(F4 v) { return {v}; }
+#endif
+struct Both { F2 a; int b; };
+struct Acc { D2 sum; Acc(D2 s) : sum(s) {} virtual Acc add(D2 x) const; virtual ~Acc() {} };
+F4 v1(F4 a, I4 b, float c); F2 v2(F2 a, S4 b); One v3(One a, int n, Derived d); Two v4(Two a, F4 b); Mixed v5(Mixed m); Small v6(Small s, Pair p); Both v8(Both b);
+F4 v9(F4 a, F4 b, F4 c, F4 d, F4 e, F4 f, F4 g, F4 h, F4 i, int k, F4 j); S4 v10(int n, S4 a, long long b, S4 c); Pair v11(Pair p, One o); float v12(int n, ...);
+}

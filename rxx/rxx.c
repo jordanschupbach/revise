@@ -35,6 +35,7 @@
 #include "init.c"
 #include "gen.c"
 #include "expr.c"
+#include "vector.c"
 #include "decl.c"
 #include "class.c"
 #include "tmpl.c"

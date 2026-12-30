@@ -60,6 +60,7 @@ static RCC_Type *RCC_xclassspec(RCC_State *S, RCC_Decl *a) {
     RCC_Name *n;
     int packed;
     RCC_Decl **memo = NULL;
+    RCC_Tok *fmemo = NULL;
     memset(&b, 0, sizeof b);
     memset(&id, 0, sizeof id);
     RCC_next(S);
@@ -108,6 +109,11 @@ static RCC_Type *RCC_xclassspec(RCC_State *S, RCC_Decl *a) {
             return (*memo)->ty;
         }
     }
+    if (!c && fwd && !def && id.y && S->x->c.local && !S->x->c.dep) { /* the same for "struct X;" */
+        fmemo = RCC_POS(S);
+        d = *RCC_xmemo(S, fmemo);
+        if (d) { RCC_Scp *o = d->sc; RCC_xbindlocal(S, d); d->sc = o; return d->ty; }
+    }
     if (!c) {
         RCC_Scp *up = S->x->c.sc, *old = up;
         int local = S->x->c.local;
@@ -132,6 +138,7 @@ static RCC_Type *RCC_xclassspec(RCC_State *S, RCC_Decl *a) {
         if (local) {
             RCC_xdiscr(S, d);
             d->sc = c->sc->up;
+            if (fmemo) *RCC_xmemo(S, fmemo) = d;
             if (id.y) {
                 RCC_Scp *o = d->sc;
                 RCC_Decl *v = id.y->decl;
@@ -445,6 +452,7 @@ static void RCC_xmember(RCC_State *S, RCC_Cls *c, int *acc) {
         if (S->tok.k == ':') { memset(&dc, 0, sizeof dc); dc.ty = base; dc.loc = S->tok.loc; }
         else RCC_xdeclarator(S, base, &dc, &b);
         RCC_xattrs(S, &b);
+        if (b.vecsize) { dc.ty = RCC_xvecof(S, dc.ty, b.vecsize, dc.loc); b.vecsize = 0; }
         if (dc.nauto && first) { RCC_xabbrev(S, st); return; }
         if (dc.id.sp == 200) { RCC_xguide(S, &dc, &b, NULL); return; }
         if (b.kind >= 100) RCC_xtypedefs(S, &dc, &b);

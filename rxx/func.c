@@ -824,6 +824,7 @@ static RCC_Node *RCC_xdefarg(RCC_State *S, RCC_Decl *d, RCC_Field *p, uint32_t l
     RCC_Node *n;
     uint8_t un = S->x->c.uneval;
     RCC_Decl *q = d->prim ? d->prim : d, *fn = S->x->dfn;
+    RCC_Field *f;
     uint32_t dloc = S->x->dloc;
     int th;
     while (q->inherit && !q->from) q = q->inherit->prim ? q->inherit->prim : q->inherit;
@@ -833,6 +834,12 @@ static RCC_Node *RCC_xdefarg(RCC_State *S, RCC_Decl *d, RCC_Field *p, uint32_t l
     S->x->c.uneval = un;
     S->x->c.fr = q;
     RCC_xnewlctx(S, S->x->c.lc);
+    for (f = RCC_xparms(q); f && f->def != p->def; f = f->next) if (f->d && f->name) { /* "int a, int b = sizeof(a)" */
+        RCC_Decl *v = RCC_newdecl(S, RCC_D_LOCAL, f->name, f->d->ty);
+        v->lc = S->x->c.lc;
+        v->scope = -1;
+        RCC_bind(S, f->name, v, 0);
+    }
     n = S->tok.k == '{' ? RCC_xbraces(S) : RCC_xassign(S);
     th = S->x->c.throws;
     S->x->dloc = dloc;
@@ -1395,6 +1402,7 @@ static void RCC_xaliases(RCC_State *S, RCC_Decl *d) {
 static void RCC_xemitfn(RCC_State *S, RCC_Decl *d) {
     RCC_Decl *p = d->prim ? d->prim : d;
     RCC_Func *f = NULL;
+    int n;
     if (d->defined & 4) return;
     if (d->sp == RCC_SP_RUNTIME || (d->sp == RCC_SP_INITFN && !d->cfn)) return;
     if (d->alias) { d->next = S->aliases; S->aliases = d; return; }
@@ -1402,6 +1410,8 @@ static void RCC_xemitfn(RCC_State *S, RCC_Decl *d) {
     if (!d->cfn && !RCC_xfindbody(S, p)) return;
     if (RCC_xelsewhere(S, p)) return;
     if (d->prim) { d->elems = p->elems; d->nelem = p->nelem; if (d->variant == 2) d->parms->next->next = p->parms->next; else d->parms = p->parms; d->ns = p->ns; }
+    n = S->x->nvec;
+    if (d->cfn && d->eltwise) { RCC_dropfunc(S, d->cfn, 0); d->cfn = NULL; } /* there is something faster */
     if (d->cfn) { f = d->cfn; d->cfn = NULL; }
     else f = RCC_xcompile(S, d);
     d->defined |= 1;
@@ -1417,7 +1427,7 @@ static void RCC_xemitfn(RCC_State *S, RCC_Decl *d) {
     } else {
         RCC_emitfunc(S, d, f);
         RCC_xemiteh(S, d->eh, f);
-        if (d->cexpr) d->cfn = f; /* may still be evaluated */
+        if (d->cexpr && n == S->x->nvec) d->cfn = f; /* may still be evaluated */
         else RCC_dropfunc(S, f, 0);
         RCC_xaliases(S, d);
     }

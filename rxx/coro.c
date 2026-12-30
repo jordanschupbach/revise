@@ -225,6 +225,7 @@ static void RCC_xgenawait(RCC_State *S, RCC_Node *n) {
     int go = RCC_newblk(S), sus = RCC_newblk(S), res = RCC_newblk(S), out, gone, v, k;
     RCC_Clean *c, *all = S->x->fn.cl;
     int (*own)[4];
+    if (!co) RCC_error(S, n->loc, "a coroutine cannot be suspended here"); /* only when tried as a constant */
     RCC_br(S, RCC_xfullexpr(S, n->a), go, sus);
     RCC_start(S, sus);
     RCC_GROW(S, co->res, co->nres, co->cres);

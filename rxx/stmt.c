@@ -269,6 +269,7 @@ static RCC_Decl *RCC_xstaticbind(RCC_State *S, const RCC_Decl *a, RCC_Type *t, i
     d->loc = loc;
     d->val = i;
     d->sc = S->x->c.local ? RCC_xfnscope(S) : S->x->c.sc;
+    if (!i && !S->x->c.local && S->std >= 2026) RCC_xaddname(S, d->sc, d, d->name); /* only for reflection */
     return d;
 }
 
@@ -1634,6 +1635,18 @@ static int RCC_xiscapture(RCC_State *S, RCC_Decl *d, RCC_Node **n) {
     if (S->x->fn.inceval) { /* it has an address, but no known value */
         int s = d->outslot;
         RCC_Node *p;
+        RCC_Type *o = d->ty->ref && !d->cbuf ? d->ty->base : NULL; /* P2280: a reference is to some object */
+        if (o && (o->kind == RCC_FUNC || (o->kind == RCC_ARRAY && o->len < 0) || !RCC_xcompletety(S, o))) o = NULL;
+        if (o) {
+            if (d->outfn != S->fnid) {
+                d->outfn = S->fnid;
+                d->outslot = s = RCC_newslot(S, RCC_sizeof(S, o) + 1, RCC_alignof(S, o));
+                S->f->slot[s].esc = 78;
+            }
+            *n = RCC_slotnode(S, o, s);
+            (*n)->sub2 = 1;
+            return 1;
+        }
         if (d->outfn != S->fnid) {
             d->outfn = S->fnid;
             d->outslot = s = RCC_newslot(S, d->ty->ref ? 8 : RCC_sizeof(S, d->ty) + 1, d->ty->ref ? 8 : RCC_alignof(S, d->ty));

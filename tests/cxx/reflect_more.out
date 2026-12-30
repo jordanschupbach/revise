@@ -1,0 +1,45 @@
+f1() = 7
+f2(1) = 42
+f3() = 95
+f4(3) = 3
+f5() = 1
+df2(1) = 1
+48 12
+type_of(object_of(^^r)) == ^^A = 1
+members_of(^^N1, all).size() = 1
+members_of(^^N4, all).size() = 2
+annotations_of(^^N5).size() = 3
+has_identifier(p0) = 0
+has_identifier(p1) = 1
+has_identifier(p3) = 1
+has_identifier(p0) = 1
+has_identifier(p1) = 1
+has_identifier(p3) = 0
+has_identifier(p0) = 1
+has_identifier(p1) = 1
+has_identifier(p3) = 0
+has_identifier(p4) = 0
+has_identifier(variable_of(p0)) = 1
+has_identifier(variable_of(p1)) = 0
+has_identifier(variable_of(p3)) = 1
+annotations_of(^^x).size() = 2
+annotations_of(rf).size() = 5
+is_function(parent_of(^^b)) = 1
+is_class_type(parent_of(parent_of(^^b))) = 1
+parent_of(parent_of(parent_of(^^b))) == ^^clos = 1
+parent_of(type_of(^^a)) == ^^clos = 1
+has_identifier(^^t) = 1
+has_identifier(dealias(^^t)) = 0
+F2 = 1
+is_union_type(parent_of(^^U::b)) = 1
+members_of(^^K, all).size() = 11
+Der(1).s == ^^Der = 1
+is_constructor(Der{1, 2}.s) = 1
+type_of(^^Lazy<int>::m) == ^^int = 1
+is_type(type_of(^^Lazy<int>::h)) = 1
+ann(^^ci) = 1
+ann(^^ca) = 0
+ann(^^clos) = 0
+ann(^^int) = 0
+ann(reflect_constant(3)) = 1
+42 7

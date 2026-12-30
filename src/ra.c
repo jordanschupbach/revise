@@ -123,12 +123,12 @@ static int RCC_findhome(RCC_State *S, int seg, int ty, int words) {
     if (!S->f->twice)
         for (i = S->nhome - 1; i >= 0 && i > S->nhome - 40; i--) {
             h = &S->homes[i];
-            if (h->ld == (ty == RCC_LD) && !RCC_conflict(S, h->occ, seg)) { RCC_occupy(S, h->occ, seg); return h->off; }
+            if (h->wide == (ty >= RCC_LD) && !RCC_conflict(S, h->occ, seg)) { RCC_occupy(S, h->occ, seg); return h->off; }
         }
     RCC_GROW(S, S->homes, S->nhome, S->chome);
     h = &S->homes[S->nhome++];
-    h->ld = ty == RCC_LD;
-    h->off = RCC_framealloc(S, h->ld ? 16 : 8, h->ld ? 16 : 8);
+    h->wide = ty >= RCC_LD;
+    h->off = RCC_framealloc(S, h->wide ? 16 : 8, h->wide ? 16 : 8);
     h->occ = RCC_alloc(S, &S->tmp, (size_t)words * 8);
     RCC_occupy(S, h->occ, seg);
     return h->off;
@@ -157,7 +157,7 @@ static void RCC_regalloc(RCC_State *S, RCC_Func *f) {
     int *pos, *rep, *seg, *hint, *head, *from, *to, *stampi, *stampo, *stk, *usep, *useb, *usen;
     int b, v, k, n = 0, m = 0, words, nu = 1, sp, c, r, x, g, i, *p, ops[300];
     int64_t *weight, w;
-    uint64_t *occ[64], *calls, *scratch, m64;
+    uint64_t *occ[64], *calls, *scratch, m64, safe;
     RCC_Cand *cand;
     S->nseg = 1;
     S->nhome = 0;
@@ -296,12 +296,13 @@ static void RCC_regalloc(RCC_State *S, RCC_Func *f) {
         ty = f->ins[v].ty;
         if (ty == RCC_LD) { S->loc[v] = RCC_findhome(S, seg[v], ty, words); continue; }
         cross = RCC_conflict(S, calls, seg[v]);
+        safe = ty == RCC_V128 ? S->A->wide : S->A->callee;
         o = RCC_isfp(ty) ? S->A->forder : S->A->iorder;
         h = hint[v] - 1;
         for (r = 0; r < 2; r++) { /* the given hint, then the register of the first operand */
             const uint8_t *q;
             for (q = o; *q != 255 && *q != h; q++) {}
-            if (*q == h && !(cross && !(S->A->callee >> h & 1)) && !(occ[h] && RCC_conflict(S, occ[h], seg[v])) &&
+            if (*q == h && !(cross && !(safe >> h & 1)) && !(occ[h] && RCC_conflict(S, occ[h], seg[v])) &&
                 (!(S->A->callee >> h & 1) || S->usedcallee >> h & 1)) break;
             if (r) { r = 2; break; }
             x = f->ins[v].op == RCC_PHI || f->ins[v].op == RCC_CALL || f->ins[v].op == RCC_PARAM ? 0 : f->ins[v].a;
@@ -311,7 +312,7 @@ static void RCC_regalloc(RCC_State *S, RCC_Func *f) {
         if (r >= 2) {
             for (; *o != 255; o++) {
                 h = *o;
-                if (cross && !(S->A->callee >> h & 1)) continue;
+                if (cross && !(safe >> h & 1)) continue;
                 if (occ[h] && RCC_conflict(S, occ[h], seg[v])) continue;
                 /* saving and restoring another register must be worth it */
                 if (S->A->callee >> h & 1 && !(S->usedcallee >> h & 1) && weight[v] < 3) continue;

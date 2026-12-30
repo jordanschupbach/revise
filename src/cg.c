@@ -39,7 +39,7 @@ static int RCC_framealloc(RCC_State *S, int64_t size, int align) {
 
 /* A stack home for a register-sized value. */
 static int RCC_home(RCC_State *S, int ty) {
-    if (ty == RCC_LD) return RCC_framealloc(S, 16, 16);
+    if (ty >= RCC_LD) return RCC_framealloc(S, 16, 16);
     return S->nfree ? S->freehome[--S->nfree] : RCC_framealloc(S, 8, 8);
 }
 
@@ -74,12 +74,13 @@ static void RCC_fixup(RCC_State *S, int at, int blk, int kind) {
 /* A link symbol for a floating constant in the read-only section. */
 static int RCC_fcsym(RCC_State *S, const RCC_Ins *c) {
     uint64_t bits = (uint64_t)c->imm;
-    int h, sz = c->ty == RCC_F32 ? 4 : 8;
-    uint8_t b[8];
-    if (c->ty == RCC_LD) return c->a;
+    int h, sz = c->ty == RCC_F32 ? 4 : c->ty == RCC_F64 ? 8 : 16;
+    uint8_t b[16];
+    if (c->a) return c->a;
     h = (int)((bits ^ bits >> 47 ^ bits >> 23 ^ bits >> 52) & 63);
     if (S->fcache[h].unit != S->unit * 16 + sz || S->fcache[h].bits != bits) {
         RCC_wr(b, bits, 8);
+        RCC_wr(b + 8, bits, 8);
         S->fcache[h].sym = RCC_blob(S, RCC_RODATA, b, (size_t)sz, sz);
         S->fcache[h].bits = bits;
         S->fcache[h].unit = S->unit * 16 + sz;
@@ -245,7 +246,7 @@ static void RCC_fastalloc(RCC_State *S, int v) {
         if (--RCC_I(x)->uses > 0) continue;
         r = S->loc[x];
         if (r >= 0) { S->busy &= ~((uint64_t)1 << r); if (!k) hint = r; }
-        else if (RCC_I(x)->ty != RCC_LD) S->dead[S->ndead++] = r;
+        else if (RCC_I(x)->ty < RCC_LD) S->dead[S->ndead++] = r;
     }
     cl = S->A->clobbers(S, i);
     if (cl & S->busy) RCC_evictall(S, cl, opregs, i->op == RCC_CALL);

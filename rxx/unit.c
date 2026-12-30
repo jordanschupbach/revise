@@ -14,6 +14,7 @@ static const char RCC_cxxdefs[] =
     "template<template<class T, T...> class S, class T, T N> class __make_integer_seq;\ntemplate<__SIZE_TYPE__ N, class... T> class __type_pack_element;\n"
     /* _Complex. As in g++, the library multiplies and divides, to get infinities
        right; but not long double, whose results have a convention of their own. */
+    "struct __rxx_f16 { private: short __x; };\n"
     "template<class T> struct __rxx_complex;\n"
     "extern \"C\" { __rxx_complex<float> __mulsc3(float, float, float, float) noexcept; __rxx_complex<float> __divsc3(float, float, float, float) noexcept;\n"
     "__rxx_complex<double> __muldc3(double, double, double, double) noexcept; __rxx_complex<double> __divdc3(double, double, double, double) noexcept; }\n"
@@ -93,6 +94,7 @@ static void RCC_xdefs(RCC_State *S, RCC_Buf *b) {
     if (S->std >= 2017) RCC_puts(S, b, "#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16\n");
     RCC_puts(S, b, RCC_cxxdefs);
     if (S->os == RCC_LINUX) RCC_puts(S, b, "#define _GNU_SOURCE 1\n");
+    if (S->std >= 2026) RCC_puts(S, b, "#define _Float16 __rxx_f16\n"); /* only a name, which <simd> asks about */
     if (S->os == RCC_LINUX && S->arch == RCC_ARM64) RCC_puts(S, b, "#define __Float32x4_t struct __rxx_f32x4\n#define __Float64x2_t struct __rxx_f64x2\n"); /* named by glibc's math.h, for functions that we never call */
 }
 

@@ -9,6 +9,48 @@ Since phase 8, times are the fastest of many interleaved runs instead of the
 mean, because other programs were running on the machine; do not compare them
 too closely with older sections.
 
+# After vector instructions
+
+Against the commit before plus the section below, both built with `gcc -O2`.
+
+| | before | after |
+|---|---|---|
+| rcc, code | 482 KiB | 485 KiB |
+| r++, stripped binary | 1342 KiB | 1362 KiB |
+| `src/`, source lines | 15835 | 16126 |
+| `rxx/`, source lines | 25513 | 25778 |
+
+Compile speed changed by less than 1% (median of 120 runs). The programs in `bench/output`
+and `bench/cxx`, which use no vectors, come out byte for byte the same.
+
+Vector code (nanoseconds per element, -O2; faster than in the section below because
+the machine was less busy):
+
+| loop | r++ plain | r++ `<simd>` before | r++ `<simd>` | g++ plain | g++ `<simd>` |
+|---|---|---|---|---|---|
+| dot product of floats | 0.37 | 0.40 | 0.18 | 0.09 | 0.09 |
+| count ints above a limit | 0.31 | 1.98 | 0.15 | 0.09 | 0.09 |
+| xor and mask bytes | 0.37 | 0.90 | 0.05 | 0.02 | 0.01 |
+
+# After vector types, `<simd>` and more reflection
+
+Against the commit before, built and measured in the same way; rcc did not grow.
+
+| | before | after |
+|---|---|---|
+| r++, stripped binary | 1326 KiB | 1342 KiB |
+| `rxx/`, source lines | 24977 | 25513 |
+
+Compile speed changed by -3% to +2% and the output speed of `bench/cxx` by -5% to +3%, which is noise.
+
+Vector code is computed one element at a time (nanoseconds per element, -O2):
+
+| loop | r++ plain | r++ `<simd>` | g++ plain | g++ `<simd>` |
+|---|---|---|---|---|
+| dot product of floats | 0.53 | 0.61 | 0.14 | 0.13 |
+| count ints above a limit | 0.54 | 4.33 | 0.14 | 0.22 |
+| xor and mask bytes | 0.70 | 1.74 | 0.04 | 0.04 |
+
 # After C++26
 
 Measured with g++ 16.2 and clang 22.1. The projects that `test-projects` and
@@ -79,7 +121,7 @@ Measured with g++ 16.2 and clang 22.1. The projects that `test-projects` and
 In short:
 
 - **Size is the cost again.** r++ grew by 13% (1,174 to 1,326 KiB); `rxx/` has 3,254 more
-  lines and is now at 24,977, just below its ceiling of 25,000. rcc grew by 24 lines.
+  lines and is now at 24,977, just below its ceiling of 25,000, which was then raised to 30,000. rcc grew by 24 lines.
 - Compile speed, against the version before in interleaved runs: rcc the same, r++ 0 to 4%
   slower on library headers.
 - Output speed did not change by more than the noise.

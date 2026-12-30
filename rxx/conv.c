@@ -214,6 +214,7 @@ static int RCC_xstdconv(RCC_State *S, RCC_Type *f, RCC_Type *t, const RCC_Node *
     c->from = f;
     c->to = t;
     if (f == t) return c->rank = RCC_CV_EXACT;
+    if (n && RCC_xopaque(S, n, t)) return c->rank = RCC_CV_CONV;
     fc = RCC_xcat(f);
     tc = RCC_xcat(t);
     switch (tc) {
@@ -905,6 +906,7 @@ static RCC_Node *RCC_xscalar(RCC_State *S, RCC_Node *n, RCC_Type *t) {
     f = n->ty->uq;
     t = t->uq;
     if (f == t) return RCC_xvc(n) ? RCC_node(S, RCC_N_CAST, t, n, NULL) : n;
+    if (RCC_xopaque(S, n, t)) return RCC_xvecbits(S, n, t);
     if (t->xk == RCC_XK_MEMPTR) {
         if (RCC_xisnull0(n) || f->xk == RCC_XK_NULLPTR) {
             RCC_Node *r = t->kind == RCC_STRUCT ? RCC_node(S, RCC_N_XZERO, t, NULL, NULL) : RCC_num(S, t, -1);

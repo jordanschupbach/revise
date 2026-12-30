@@ -70,6 +70,7 @@ static int64_t RCC_xrscope(RCC_State *S, const RCC_Scp *s) {
 /* The function f, or else the scope s, that the parser is in. */
 static int64_t RCC_xrhere(RCC_State *S, RCC_Decl *f, const RCC_Scp *s) {
     while (f && f->sc && f->sc->cls && f->sc->cls->evalblk) { s = f->sc->cls->d->sc; f = s->infn; } /* consteval { } does not count */
+    if (f && f->inherit) return RCC_xrscope(S, f->sc); /* a default member initializer that an inherited constructor uses */
     return f ? RCC_xrdecl(S, f) : RCC_xrscope(S, s);
 }
 
@@ -150,7 +151,7 @@ static RCC_Node *RCC_xreflect(RCC_State *S) {
     if (k == RCC_T_SCOPE && RCC_LA(S, 1) != RCC_T_ID && RCC_LA(S, 1) != RCC_K_operator && RCC_LA(S, 1) != RCC_K_template) { RCC_next(S); return RCC_num(S, S->x->t_info, RCC_xrdecl(S, S->x->glob->d)); }
     S->x->c.uneval = 1;
     if (k == RCC_K_typename) RCC_next(S);
-    if (k != RCC_K_decltype && RCC_xid(S, &id, RCC_ID_REFL, NULL, NULL)) {
+    if (k != RCC_K_decltype && RCC_xid(S, &id, RCC_ID_REFL | (k == RCC_K_typename ? RCC_ID_TYPENAME : 0), NULL, NULL)) {
         int a = S->tok.k;
         S->x->c.uneval = (uint8_t)un;
         if (id.l.d && id.l.d->kind == RCC_D_PACK) id.dep = 1;
@@ -245,7 +246,7 @@ static int64_t RCC_xmfail(RCC_State *S, const char *why) { S->x->mwhy = why; ret
 
 static int64_t RCC_xmstr(RCC_State *S, const char *s) {
     RCC_Node *n = RCC_strnode(S, s, &S->types[RCC_CHAR], (int64_t)strlen(s) + 1);
-    return RCC_xmkaddr(RCC_PSYM + RCC_link(S, n->u.d), 0);
+    return RCC_xsymadr(S, RCC_link(S, n->u.d), 0);
 }
 
 static void RCC_xmitem(RCC_State *S, int64_t v) {
@@ -270,12 +271,12 @@ static void RCC_xmmember(RCC_State *S, const RCC_Scp *s, RCC_Decl *d, uint32_t l
         S->x->mlist[S->x->nmlist - 1].pos = d->ty->td->loc;
     }
     if (d->kind == RCC_D_VAR && d->name && !strncmp(d->name->name, "union.", 6)) { RCC_xmitem(S, RCC_xrtype(S, d->ty->uq)); S->x->mlist[S->x->nmlist - 1].pos = loc - 1; }
-    if (d->kind == RCC_D_FUNC && (d->inherit || (d->from && !d->from->memberof))) return;
+    if (d->kind == RCC_D_FUNC && (d->inherit || (d->from && !d->from->memberof) || (d->autoret && !d->defined && !d->btok))) return;
     v = RCC_xrdecl(S, d);
     for (i = 0; i < S->x->nagain; i++) if (S->x->again[i].d == d && S->x->again[i].loc < loc) loc = S->x->again[i].loc; /* the first declaration counts */
     for (i = 0; i < S->x->nmlist; i++) if (S->x->mlist[i].v == v) return;
     RCC_xmitem(S, v);
-    S->x->mlist[S->x->nmlist - 1].pos = (d->implicit ? (uint64_t)1 << 32 | (uint64_t)(d->sp * 16 + d->ck) : 0) | loc;
+    S->x->mlist[S->x->nmlist - 1].pos = (d->implicit ? (uint64_t)1 << 32 | (uint64_t)(d->sp == RCC_SP_DTOR ? 5 : d->ck == 9 ? 0 : d->ck == 10 || d->ck == 11 ? (d->ck - 10) * 2 + 1 + (d->sp != RCC_SP_CTOR) : 6) : loc);
 }
 static void RCC_xmscope(RCC_State *S, RCC_Scp *s) {
     struct RCC_XState *x = S->x;
@@ -320,6 +321,7 @@ static RCC_Type *RCC_xmtype(RCC_State *S, const RCC_Refl *r) { /* type_of */
         if (r->d->tm || r->d->kind == RCC_D_TMPL || r->d->sp == RCC_SP_CTOR || r->d->sp == RCC_SP_DTOR) return NULL;
         if (r->d->kind == RCC_D_BIND) return NULL;
         RCC_xmdeduce(S, r->d);
+        if (r->d->kind == RCC_D_VAR && r->d->ty && RCC_xhasauto(r->d->ty)) RCC_xneedvar(S, r->d);
         return r->d->kind == RCC_D_FIELD ? r->d->fld->ty : r->d->ty && RCC_xhasauto(r->d->ty) ? NULL : r->d->ty;
     }
     return NULL;
@@ -337,22 +339,30 @@ static const RCC_Field *RCC_xmparm(RCC_State *S, const RCC_Refl *r, const RCC_Fi
 }
 
 /* The name of r, or NULL. */
+/* Is loc before the place that is being compiled? Bodies are compiled after the
+   declarations that follow them, and must not see those. */
+static int RCC_xmbefore(RCC_State *S, uint32_t loc) { return (S->x->c.infn && S->x->c.infn->from) || loc <= S->tok.loc; }
+
 static const char *RCC_xmname(RCC_State *S, const RCC_Refl *r) {
     const RCC_Decl *d = r->d;
     const char *s;
     int i;
     if (r->k == RCC_RF_SPEC) return r->y ? r->y->name : NULL;
     if (r->k == RCC_RF_BASE) { RCC_Refl b = {0}; b.k = RCC_RF_TYPE; b.ty = RCC_xclsof(r->ty)->base[r->i].ty; return RCC_xmname(S, &b); }
-    if (r->k == RCC_RF_PARM) { /* the declarations must agree about it */
+    if (r->k == RCC_RF_PARM) { /* the declarations so far must agree about it */
         const RCC_Field *p = RCC_xmparm(S, r, d->parms), *q;
-        RCC_Sym *y = p ? p->name : NULL;
-        for (i = 0; i < S->x->nagain; i++) if (S->x->again[i].d == d && (q = RCC_xmparm(S, r, S->x->again[i].parms)) != NULL && q->name) {
+        RCC_Sym *y = NULL;
+        int any = 0;
+        for (i = 0; i < S->x->nagain; i++) if (S->x->again[i].d == d && (q = RCC_xmparm(S, r, S->x->again[i].parms)) != NULL) {
+            any = 1;
+            if (!q->name || !RCC_xmbefore(S, q->loc)) continue;
             if (y && y != q->name) return NULL;
             y = q->name;
         }
+        if (!any && p) y = p->name;
         return y ? y->name : NULL;
     }
-    if (r->k == RCC_RF_TYPE && !d) { if (r->ty != r->ty->uq || r->ty->ref || (!r->ty->isenum && !RCC_xclsof(r->ty))) return NULL; d = r->ty->td; if (d && d->from) return NULL; }
+    if (r->k == RCC_RF_TYPE && !d) { if (r->ty != r->ty->uq || r->ty->ref || (!r->ty->isenum && !RCC_xclsof(r->ty))) return NULL; d = r->ty->td; if (d && (d->from || (RCC_xclsof(r->ty) && RCC_xclsof(r->ty)->lambda))) return NULL; }
     if (r->k == RCC_RF_TYPE && r->n) return NULL;
     if ((r->k != RCC_RF_TYPE && r->k != RCC_RF_NS && r->k != RCC_RF_DECL) || !d || !d->name || d->sc == S->x->abi || (d->sp && d->sp < RCC_SP_COPYASG)) return NULL;
     if (d->from && d->kind != RCC_D_TYPEDEF) return NULL;
@@ -364,6 +374,16 @@ static const char *RCC_xmname(RCC_State *S, const RCC_Refl *r) {
 /* Has d the C language linkage, as main() has? */
 static int RCC_xmlinkc(RCC_State *S, const RCC_Decl *d) { return d->linkc || (d->kind == RCC_D_FUNC && d->sc == S->x->glob && !strcmp(d->name->name, "main")); }
 
+/* The anonymous union or class in c that has the member f, or c itself. */
+static RCC_Cls *RCC_xowner(RCC_Cls *c, const RCC_Field *f) {
+    const RCC_Field *g;
+    for (g = c->ty->rec->fields; g; g = g->next) {
+        RCC_Cls *u = !g->name && !g->isbase ? RCC_xclsof(g->ty) : NULL;
+        if (g == f || (u && !u->d->name && (u = RCC_xowner(u, f)) != NULL)) return g == f ? c : u;
+    }
+    return NULL;
+}
+
 static int64_t RCC_xmparent(RCC_State *S, const RCC_Refl *r) {
     const RCC_Decl *d = r->d;
     int i;
@@ -371,11 +391,13 @@ static int64_t RCC_xmparent(RCC_State *S, const RCC_Refl *r) {
     if (r->k == RCC_RF_BASE) return RCC_xrtype(S, r->ty->uq);
     if (r->k == RCC_RF_PARM) return RCC_xrdecl(S, r->d);
     if ((r->k != RCC_RF_TYPE && r->k != RCC_RF_NS && r->k != RCC_RF_DECL) || !d || d == S->x->glob->d) return RCC_xmfail(S, "it has no parent");
-    if (d->kind == RCC_D_ENUM) return RCC_xrtype(S, d->ty);
+    if (d->kind == RCC_D_ENUM) return RCC_xrtype(S, d->alt ? d->alt->ty : d->ty);
+    if (d->kind == RCC_D_FIELD && d->sc->cls) { RCC_Cls *c = RCC_xowner(d->sc->cls, d->fld); if (c) return RCC_xrtype(S, c->ty); }
     if (d->kind == RCC_D_FUNC && !d->meth && RCC_xmlinkc(S, d)) return RCC_xmfail(S, "it has C language linkage");
     for (i = 0; i < S->x->nagain; i++) if (S->x->again[i].d == d && !S->x->again[i].loc) return S->x->again[i].in;
     if (r->k == RCC_RF_NS && d->ns->d == d) return RCC_xrscope(S, d->ns->up);
     if (d->kind == RCC_D_TYPEDEF && d->ns && d->ns->infn && d->ns->lc) return RCC_xrdecl(S, d->ns->infn);
+    if (d->ns && d->ns->cls && d->ns->cls->lambda && d->sc) return RCC_xrhere(S, d->sc->infn, d->sc);
     return RCC_xrscope(S, d->sc);
 }
 
@@ -414,10 +436,43 @@ static int RCC_xalike(RCC_State *S, RCC_Type *a, RCC_Type *b) { /* may a value o
     return 0;
 }
 
+/* Copies the n bytes at p of a value being computed. */
+static char *RCC_xmcopy(RCC_State *S, int64_t p, int64_t n) {
+    char *b = RCC_alloc(S, &S->perm, (size_t)n + 8);
+    if (n) memcpy(b, RCC_xcmem(S, p, n, 0), (size_t)n);
+    return b;
+}
+
+/* Where the variable d of a function that is being evaluated is now, or 0. */
+static int64_t RCC_xmlive(RCC_State *S, const RCC_Decl *d) {
+    const RCC_CFrame *k;
+    int i;
+    if (d->kind != RCC_D_LOCAL || d->cbuf || !d->slot) return 0;
+    for (i = 0; i < S->x->nagain; i++) if (S->x->again[i].d == d && !S->x->again[i].loc) {
+        RCC_Refl in = RCC_xrefl(S, S->x->again[i].in);
+        for (k = S->x->cframe; k; k = k->up) if (in.k == RCC_RF_DECL && k->f == in.d->cfn && d->slot < k->f->nslot) {
+            int64_t p = RCC_xmkaddr(k->base + d->slot, 0);
+            if (d->vla) memcpy(&p, RCC_xcmem(S, p, 8, 0), 8);
+            return p;
+        }
+    }
+    return 0;
+}
+
 static int64_t RCC_xmextract(RCC_State *S, int64_t v, RCC_Type *t, int64_t to) {
     RCC_Refl r = RCC_xrefl(S, v);
-    RCC_Node *n = RCC_xmnode(S, v);
+    int64_t at = r.k == RCC_RF_DECL ? RCC_xmlive(S, r.d) : 0;
+    RCC_Node *n;
     char *b;
+    if (at) { /* a local variable has the value of this moment */
+        RCC_Type *o = r.d->ty->ref ? r.d->ty->base : r.d->ty;
+        if (r.d->ty->ref) memcpy(&at, RCC_xcmem(S, at, 8, 0), 8);
+        if (t->ref ? o->uq != t->base->uq || (RCC_xcv(o) & ~RCC_xcv(t->base) & 3) : o->uq != t->uq || (RCC_xisclass(o) && RCC_xclsof(o)->ntcopy)) return RCC_xmfail(S, "the type to extract does not fit");
+        if (t->ref) memcpy(RCC_xcmem(S, to, 8, 1), &at, 8);
+        else { b = RCC_xmcopy(S, at, RCC_sizeof(S, o)); memcpy(RCC_xcmem(S, to, RCC_sizeof(S, o), 1), b, (size_t)RCC_sizeof(S, o)); }
+        return 0;
+    }
+    n = RCC_xmnode(S, v);
     if (!n) return RCC_xmfail(S, "there is no value to extract");
     if (t->ref) {
         if (!RCC_xvc(n) || n->ty->kind == RCC_FUNC || r.k == RCC_RF_VALUE || (r.k == RCC_RF_DECL && r.d->kind != RCC_D_VAR && r.d->kind != RCC_D_LOCAL && r.d->kind != RCC_D_BIND) || RCC_xuq(S, n->ty) != RCC_xuq(S, t->base) || RCC_xcv(n->ty) & ~RCC_xcv(t->base)) return RCC_xmfail(S, "the type to extract does not fit");
@@ -441,13 +496,6 @@ static int64_t RCC_xmextract(RCC_State *S, int64_t v, RCC_Type *t, int64_t to) {
     if (!b) return RCC_xmfail(S, "the value is not constant");
     memcpy(RCC_xcmem(S, to, RCC_sizeof(S, t), 1), b, (size_t)RCC_sizeof(S, t));
     return 0;
-}
-
-/* Copies the n bytes at p of a value being computed. */
-static char *RCC_xmcopy(RCC_State *S, int64_t p, int64_t n) {
-    char *b = RCC_alloc(S, &S->perm, (size_t)n + 8);
-    if (n) memcpy(b, RCC_xcmem(S, p, n, 0), (size_t)n);
-    return b;
 }
 
 /* Runs f on tokens made from s, and catches errors. */
@@ -711,7 +759,12 @@ static int64_t RCC_xmspec(RCC_State *S, RCC_Type *t, int64_t name, int64_t q, in
     r.v = (o[1] + 1) | o[2] << 40;
     r.n = (int)n - 3;
     r.args = RCC_alloc(S, &S->perm, (size_t)(r.n + 1) * sizeof *r.args);
-    for (i = 0; i < r.n; i++) memcpy(&r.args[i].v, RCC_xcmem(S, q + (3 + i) * 8, 8, 0), 8);
+    for (i = 0; i < r.n; i++) {
+        RCC_Refl a;
+        memcpy(&r.args[i].v, RCC_xcmem(S, q + (3 + i) * 8, 8, 0), 8);
+        a = RCC_xrefl(S, r.args[i].v);
+        if (a.k == RCC_RF_TYPE || a.k == RCC_RF_NS || (a.k == RCC_RF_DECL && (a.d->tm || !a.d->ty || a.d->ty->kind == RCC_FUNC || a.d->ty->kind == RCC_ARRAY))) return RCC_xmfail(S, "an annotation must be a value");
+    }
     return RCC_xmkrefl(S, &r);
 }
 
@@ -953,7 +1006,9 @@ static int64_t RCC_xmeta(RCC_State *S, const RCC_Val *a) {
         e = RCC_xuse(S, r.d, r.d->loc);
         b = RCC_xmbytes(S, RCC_xaddr(S, e, NULL), RCC_xptr(S, e->ty));
         if (!b || !RCC_xscanaddr(S, b, 8, &rel) || !rel || !rel->d) return RCC_xmfail(S, "it is no object with static storage duration");
-        return RCC_xmobj(S, e->ty, rel->d, rel->add);
+        u = e->ty;
+        if (r.d->ty && r.d->ty->ref && RCC_xisclass(u) && !(RCC_xcv(rel->d->ty) & RCC_CONST) && !rel->d->cexpr) u = u->uq; /* the object is not const, only the reference to it */
+        return RCC_xmobj(S, u, rel->d, rel->add);
     }
     case RCC_MO_constant: {
         RCC_Node *e = r.k == RCC_RF_DECL && (r.d->kind == RCC_D_FIELD || r.d->kind == RCC_D_FUNC) ? NULL : RCC_xmnode(S, a[1].i);

@@ -1,0 +1,49 @@
+signed char 8: f9fa32bd7af9a607 ok
+signed char 16: a289d655e4dec870 ok
+signed char 32: d2c4715f025f8bd8 ok
+signed char 64: 1caf8f5251c54aaa ok
+unsigned char 8: 552896b00f97518c ok
+unsigned char 16: 3bc0f2c603dd2bce ok
+unsigned char 32: 7ed01f1b74a22e52 ok
+unsigned char 64: 9fbc5ab5d06e3bf6 ok
+short 8: 021e6b87b1820ca4 ok
+short 16: 9967bff7be539de1 ok
+short 32: 33f210c809f1c6c7 ok
+short 64: fce2dca450e61b86 ok
+unsigned short 8: 12b604f894a09922 ok
+unsigned short 16: ef565693afc10d73 ok
+unsigned short 32: 4b2b9a720c2c0669 ok
+unsigned short 64: bca50b76b784c4a0 ok
+int 8: 975b499235f43d59 ok
+int 16: 69a37b86c68094e0 ok
+int 32: e7a636adf02654cd ok
+int 64: 7e61388c039ed581 ok
+unsigned 8: aa69bba9fa3cb38e ok
+unsigned 16: bf59155f82c1ba7b ok
+unsigned 32: 9e35662644cea69e ok
+unsigned 64: 4558e587c91705dd ok
+long long 8: 04011ae1efac09c6 ok
+long long 16: dd6559eb27f2c3ad ok
+long long 32: b03acc9e055f64e8 ok
+long long 64: 882afe09c435b455 ok
+unsigned long long 8: a0722b4c31ed18af ok
+unsigned long long 16: cc4814753e2cc31f ok
+unsigned long long 32: a14323aa96a0f55e ok
+unsigned long long 64: 6b120afa4e1ed2d4 ok
+float 8: 0e36e18e1d64e046 ok
+float 16: ed4541a819829196 ok
+float 32: 268e5064b11acf40 ok
+float 64: 79bad8ef1cd0034a ok
+double 8: 9bc22e7fbb9cecf4 ok
+double 16: 8e9bc2107b1d079f ok
+double 32: d23d7628cf9de629 ok
+double 64: 751f6c9fd96cc0e3 ok
+nan: 905c3693a3a83ca0
+nan: 13e1bf0b965035c0
+many: 7a1c64c6441a53d5 -19
+5 8 1 9 10
+3 6
+2 9 5046275 10
+9 225 1
+shuffles: ba550f7f55a799bf
+pieces: 416804f1b21d4529

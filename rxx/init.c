@@ -94,6 +94,7 @@ static RCC_Node *RCC_xvalueinit(RCC_State *S, RCC_Type *t, uint32_t loc) {
         if (n->op == RCC_N_XZERO) return RCC_node(S, RCC_N_XZERO, t, NULL, NULL);
         return RCC_node(S, RCC_N_XVEC, t, NULL, n);
     }
+    if (t->xk == RCC_XK_VEC) return RCC_node(S, RCC_N_XZERO, t, NULL, NULL);
     if (t->xk == RCC_XK_MEMPTR) return t->kind == RCC_STRUCT ? RCC_node(S, RCC_N_XZERO, t, NULL, NULL) : RCC_num(S, t, -1);
     if (t->kind == RCC_VOID) { n = RCC_num(S, RCC_INT_T(S), 0); return RCC_node(S, RCC_N_CAST, t, n, NULL); }
     if (RCC_isflo(t)) return RCC_flt(S, t, 0);
@@ -316,6 +317,18 @@ static RCC_Node *RCC_xbraceinit(RCC_State *S, RCC_Type *t, RCC_Node *b, int fl, 
         return RCC_xderef(S, RCC_xaddr(S, n, RCC_xptr(S, u)), u, t->ref);
     }
     t = RCC_xuq(S, t);
+    if (RCC_xisvec(t) && !(k == 1 && b->b->ty->uq == t)) { /* as an array */
+        RCC_Node **p;
+        for (p = &b->b; *p; p = &(*p)->next) if ((*p)->op != RCC_N_XBRACE && RCC_xisarith((*p)->ty)) { /* narrowing is fine */
+            e = RCC_xprval(S, RCC_xscalar(S, *p, t->base), t->base);
+            if (e == (*p)->next || e->next) { RCC_Node *w = RCC_alloc(S, &S->tmp, sizeof *w); *w = *e; e = w; }
+            e->next = (*p)->next;
+            *p = e;
+        }
+        n = RCC_xbraceinit(S, RCC_xarray(S, t->base, t->len, NULL), b, fl, loc);
+        n->ty = t;
+        return n;
+    }
     if (t->kind == RCC_ARRAY || (RCC_xisclass(t) && RCC_xcomplete(S, t) && RCC_xclsof(t)->isagg)) {
         RCC_Agg g;
         RCC_Node *cur = b->b, *s;

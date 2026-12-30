@@ -233,6 +233,7 @@ static int RCC_sysv_class(RCC_State *S, const RCC_Type *t, int64_t base, int64_t
     int64_t i, sz = RCC_sizeof(S, t);
     int c = 0, k;
     if (base >= lo + 8 || base + sz <= lo) return 0;
+    if (RCC_EXT_VECTY(S, t)) return 1;
     if (t->kind == RCC_ARRAY) {
         for (i = 0; i < t->len; i++) {
             k = RCC_sysv_class(S, t->base, base + i * RCC_sizeof(S, t->base), lo);
@@ -256,12 +257,13 @@ static int RCC_sysv_class(RCC_State *S, const RCC_Type *t, int64_t base, int64_t
     return RCC_isflo(t) ? 1 : 2;
 }
 
-/* For AArch64: the element type if t is a homogeneous float aggregate. */
+/* The number of floating-point numbers or vectors in t if there is nothing else in it, and they all
+   have the same type; or -1. AArch64 calls this a homogeneous aggregate. */
 static int RCC_hfa(RCC_State *S, const RCC_Type *t, int *ty) {
     RCC_Field *f;
-    int n = 0, k;
-    if (RCC_isflo(t)) {
-        k = RCC_memty(S, t);
+    int n = 0, k = RCC_EXT_VECTY(S, t);
+    if (k || RCC_isflo(t)) {
+        if (!k) k = RCC_memty(S, t);
         if (*ty && *ty != k) return -1;
         *ty = k;
         return 1;
@@ -295,7 +297,8 @@ static int RCC_argalign(RCC_State *S, const RCC_Type *t) {
     RCC_Field *f;
     int al = 1, k;
     if (S->arch == RCC_X64) return RCC_alignof(S, t);
-    while (t->kind == RCC_ARRAY) t = t->base;
+    while (t->kind == RCC_ARRAY && !RCC_EXT_VECTY(S, t)) t = t->base;
+    if (RCC_EXT_VECTY(S, t)) return RCC_alignof(S, t);
     if (!RCC_isrec(t)) return RCC_alignof(S, t);
     for (f = t->rec->fields; f; f = f->next) if ((k = RCC_argalign(S, f->ty)) > al) al = k;
     return al > 16 ? 16 : al;
@@ -328,6 +331,11 @@ static void RCC_pass(RCC_State *S, const RCC_Type *t, int dots, RCC_PassState *s
         if (rec) {
             int c[2] = {0, 0}, g = 0, f = 0;
             if (!sz) return;
+            if (sz == 16 && RCC_hfa(S, t, &ty) == 1 && ty == RCC_V128) {
+                if (s->fp < 8) RCC_piece(p, 32 + s->fp++, ty, 0);
+                else RCC_onstack(s, p, 16, 16);
+                return;
+            }
             for (i = 0; i * 8 < sz && sz <= 16; i++) {
                 c[i] = RCC_sysv_class(S, t, 0, i * 8);
                 if (c[i] == 1) f++; else if (c[i]) g++; /* nothing but padding takes no register */
@@ -405,6 +413,7 @@ static void RCC_passret(RCC_State *S, const RCC_Type *t, RCC_Pass *p) {
         return;
     }
     if (t->rec->byref) { memset(p, 0, sizeof *p); p->stack = -1; p->ref = 1; return; }
+    if (S->os == RCC_WINDOWS && RCC_EXT_VECTY(S, t) == RCC_V128) { memset(p, 0, sizeof *p); p->stack = -1; RCC_piece(p, 32, RCC_V128, 0); return; }
     mt = 0;
     if (x64 && S->os != RCC_WINDOWS && RCC_hfa(S, t, &mt) == 1 + t->cplx && mt == RCC_LD) { /* only a long double inside, or a complex one */
         memset(p, 0, sizeof *p);

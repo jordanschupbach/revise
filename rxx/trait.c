@@ -525,7 +525,8 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
         RCC_expect(S, ')');
         if (ty->dep || RCC_xisdep(a)) return RCC_xdepnode(S);
         if (!RCC_xvc(a)) a = RCC_xtemp(S, a);
-        if (RCC_sizeof(S, a->ty) != RCC_sizeof(S, ty)) RCC_error(S, loc, "sizes differ in a bit cast");
+        RCC_xcompletety(S, ty);
+        if (RCC_sizeof(S, a->ty) != RCC_sizeof(S, ty)) RCC_error(S, loc, "sizes differ in a bit cast from '%s' to '%s'", RCC_xtystr(S, a->ty), RCC_xtystr(S, ty));
         r = RCC_xderef(S, RCC_xaddr(S, a, RCC_xptr(S, ty->uq)), ty->uq, 1);
         return RCC_node(S, RCC_N_CAST, ty->uq, r, NULL);
     }
@@ -550,7 +551,14 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
         if (w < 0 && !strncmp(n, "nan", 3)) w = 300;
         if (w < 0 && !strncmp(n, "huge_valf", 9) && n[9]) w = 301;
         if (w < 0 && !strcmp(n, "fabsf128")) w = 302;
-        if (w < 0) { *known = 0; return NULL; }
+        if (w < 0) {
+            RCC_Tok *p = RCC_POS(S);
+            RCC_next(S);
+            if ((r = RCC_xvecbuiltin(S, n, loc)) != NULL) return r;
+            RCC_xseek(S, p);
+            *known = 0;
+            return NULL;
+        }
         RCC_next(S);
         RCC_next(S);
         a = RCC_xarglist(S, ')');
@@ -561,7 +569,7 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
         if (w == 0) { if (a->op == RCC_N_XOVL) a = RCC_xrval(S, a)->a; if (RCC_xvc(a) != 1) RCC_error(S, loc, "the address of a temporary is taken"); return RCC_xaddr(S, a, NULL); }
         if (w == 1) return RCC_xrval(S, a);
         if (w == 6) return RCC_node(S, RCC_N_CAST, RCC_VOID_T(S), RCC_num(S, RCC_INT_T(S), 0), NULL);
-        if (w == 10) return RCC_num(S, RCC_INT_T(S), a->op == RCC_N_CONST || a->op == RCC_N_FCONST);
+        if (w == 10) return RCC_xisknown(S, a);
         if (w == 11) return RCC_xconvert(S, a, S->t_voidp, 0, "argument");
         if (w == 7 || w == 8 || w == 9) {
             int sz;
@@ -609,7 +617,7 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
 }
 
 static int RCC_xhasbuiltin(const RCC_Sym *y) { /* __has_builtin */
-    static const char *const other[] = {"__builtin_addressof", "__builtin_launder", "__builtin_is_constant_evaluated", "__builtin_operator_new", "__builtin_operator_delete",
+    static const char *const other[] = {"__builtin_addressof", "__builtin_launder", "__builtin_shufflevector", "__builtin_convertvector", "__builtin_is_constant_evaluated", "__builtin_operator_new", "__builtin_operator_delete",
                                         "__builtin_LINE", "__builtin_is_corresponding_member", "__builtin_is_pointer_interconvertible_with_class", "__builtin_FILE", "__builtin_FUNCTION", "__builtin_source_location", "__builtin_coro_done", "__builtin_coro_resume", "__builtin_coro_destroy", "__builtin_coro_promise", "__builtin_bit_cast", "__builtin_current_exception", "__builtin_uncaught_exceptions", "__builtin_eh_ptr_adjust_ref", "__builtin_observable_checkpoint", "__builtin_type_order", "__make_integer_seq", "__type_pack_element", "__builtin_popcountg", "__builtin_clzg", "__builtin_ctzg"};
     size_t i;
     if (RCC_xfindtrait(y) || RCC_find_builtin(y)) return 1;
@@ -677,7 +685,7 @@ static RCC_Node *RCC_xbuiltin(RCC_State *S, int id, uint32_t loc) {
     case RCC_B_va_end: return RCC_node(S, RCC_N_CAST, RCC_VOID_T(S), RCC_vaptr(S, a), NULL);
     case RCC_B_va_copy: return RCC_node(S, RCC_N_VACOPY, RCC_VOID_T(S), RCC_vaptr(S, a), RCC_vaptr(S, b));
     case RCC_B_expect: return RCC_xconvert(S, a, &S->types[RCC_LONG], RCC_I_DIRECT, "argument");
-    case RCC_B_constant_p: return RCC_num(S, RCC_INT_T(S), a->op == RCC_N_CONST || a->op == RCC_N_FCONST);
+    case RCC_B_constant_p: return RCC_xisknown(S, a);
     case RCC_B_alloca: if (S->f) S->f->hasalloca = 1; return RCC_node(S, RCC_N_ALLOCA, S->t_voidp, RCC_xconvert(S, a, &S->types[RCC_ULLONG], 0, "argument"), NULL);
     case RCC_B_prefetch: return RCC_node(S, RCC_N_CAST, RCC_VOID_T(S), RCC_xrval(S, a), NULL);
     case RCC_B_object_size: return RCC_num(S, S->t_size, -1);
