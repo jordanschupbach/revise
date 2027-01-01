@@ -67,6 +67,17 @@ t "ignore does not report it" test "$(cat out)" = end
 t "quick_enforce" runs 1 x -fcontract-evaluation-semantic=quick_enforce
 t "quick_enforce does not report it" lacks "contract violation"
 t "an unknown semantic" no 'int x;' -std=c++26 -fcontract-evaluation-semantic=maybe
+# an alias for a function that is not there, when the table of symbols is full: an error, not a crash
+grows() {
+    local k j s
+    for k in $(seq 8186 8194); do
+        s=
+        for ((j = 0; j < k; j++)); do s+="int g$j(int x) { return x + $j; }"$'\n'; done
+        ok "${s}extern \"C\" void h() __attribute__((alias(\"missing\")));" -O2
+        [ $? = 1 ] && has missing || return 1
+    done
+}
+t "a full table of symbols" grows
 # shared libraries: thread_local variables that they share with the program,
 # several directories to look for them in, and arguments from a file
 if [ "$(uname)" = Linux ]; then

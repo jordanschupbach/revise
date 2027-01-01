@@ -308,7 +308,9 @@ static int RCC_xwritefns(RCC_State *S) {
     for (i = 0; i < x->nirs; i++) RCC_xoptfn(S, x->irs[i]);
     for (i = 0; i < x->nirs; i++) if (RCC_xroot(S, x->irs[i])) any |= RCC_xwrite(S, x->irs[i]);
     for (d = S->aliases; d; d = d->next) {
-        RCC_Decl *e = S->lsym[RCC_global(S, RCC_fmt(S, "%s%s", S->os == RCC_MACOS ? "_" : "", d->alias))].decl;
+        RCC_Decl *e;
+        k = RCC_global(S, RCC_fmt(S, "%s%s", S->os == RCC_MACOS ? "_" : "", d->alias)); /* it may move S->lsym */
+        e = S->lsym[k].decl;
         if (e) any |= RCC_xwrite(S, e);
     }
     do {

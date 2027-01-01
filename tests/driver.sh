@@ -96,6 +96,13 @@ deep structs '' 'struct {' 'int x;' '} a;' ''
 deep declarators 'int ' '(*' x ')' ';'
 deep conditions 'int f(int x) { return ' 'x ? 1 : ' '0; }'
 
+# a library function that is called for the first time when the table of symbols is full, which moves it
+grows() { for k in $(seq 20 70); do
+    { echo "double sqrt(double);"; for j in $(seq "$k"); do echo "int g$j(int x) { return x + $j; }"; done; echo "double h(double x) { return sqrt(x); }"; } > grow.c
+    "$rcc" -O2 -c grow.c -o grow.o || return 1
+done; }
+t "a full table of symbols" grows
+
 # the directories of a static C library and of libgcc
 if [ -n "${RCC_STATIC_LIBC:-}" ]; then
     echo '#include <stdio.h>
