@@ -143,12 +143,13 @@ What nests too deeply is an error. The limit suits a thread with 8 MiB of stack,
   most 64 bits, the least that the standard allows.
 - `<threads.h>` is there if the C library of the system has it.
 - Extensions: inline assembly (only empty statements), vector types, nested
-  functions, 128-bit integers, `_Float16`, variable-length arrays as structure members. `rcc` defines `__GNUC__` because the system
+  functions, 128-bit integers (`r++` has them), `_Float16`, variable-length arrays as structure members. `rcc` defines `__GNUC__` because the system
   headers need it; code that then assumes 128-bit integers must be told not to
   (SQLite: `-DSQLITE_DISABLE_INTRINSIC`).
 - Structures aligned to more than 16 bytes, passed by value on the stack, may
   arrive less aligned.
-- Thread-local variables in code that runs from memory.
+- Thread-local variables in code that runs from memory, and linking objects of other
+  compilers that use thread-local variables and were made with `-fPIC`.
 - Debugging information, `-S`.
 - `sqrt` does not set `errno` when optimizing.
 - Functions that use `setjmp` or computed `goto` are not optimized.

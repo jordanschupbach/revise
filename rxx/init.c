@@ -167,7 +167,12 @@ static RCC_Node *RCC_xconstruct(RCC_State *S, RCC_Type *t, RCC_Node *args, int f
         if (!RCC_xcomplete(S, t)) RCC_error(S, loc, "'%s' is incomplete", RCC_xtystr(S, t));
         if (RCC_xclsof(t)->abstract) RCC_error(S, loc, "'%s' is an abstract class", RCC_xtystr(S, t));
         if (!args->next && args->op != RCC_N_XBRACE && args->op != RCC_N_XOVL && args->ty->uq == t && !RCC_xvc(args)) return args;
-        if (fl & RCC_I_DIRECT && RCC_xparenagg(S, t, args)) return RCC_xaggparen(S, t, args, loc);
+        if (fl & RCC_I_DIRECT && RCC_xparenagg(S, t, args)) {
+            RCC_Ics c;
+            memset(&c, 0, sizeof c);
+            if (!args->next && args->op == RCC_N_XBRACE) RCC_xics(S, args, t, 0, &c);
+            return c.rank == RCC_CV_NO || args->next || args->op != RCC_N_XBRACE ? RCC_xaggparen(S, t, args, loc) : RCC_xbraceinit(S, t, args, RCC_I_LIST, loc); /* T({x, y}) copies a T */
+        }
         if (!args->next && fl & RCC_I_DIRECT && RCC_xisclass(args->ty) && args->ty->uq != t && (a = RCC_xexplconv(S, t, args, loc)) != NULL) return a;
         {
             RCC_Decl *d = RCC_xpickctor(S, t, args, fl, loc);

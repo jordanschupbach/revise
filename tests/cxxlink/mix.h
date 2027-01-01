@@ -50,3 +50,15 @@ struct Acc { D2 sum; Acc(D2 s) : sum(s) {} virtual Acc add(D2 x) const; virtual 
 F4 v1(F4 a, I4 b, float c); F2 v2(F2 a, S4 b); One v3(One a, int n, Derived d); Two v4(Two a, F4 b); Mixed v5(Mixed m); Small v6(Small s, Pair p); Both v8(Both b);
 F4 v9(F4 a, F4 b, F4 c, F4 d, F4 e, F4 f, F4 g, F4 h, F4 i, int k, F4 j); S4 v10(int n, S4 a, long long b, S4 c); Pair v11(Pair p, One o); float v12(int n, ...);
 }
+// Closures and local classes in inline functions: every file must give the same
+// ones the same name, and different ones different names, whatever it uses.
+struct Local {
+    std::string out;
+    template <class T> int run(T f, int x) { return f(x); }
+    int one() { struct O { Local *l; ~O() { l->out += "one "; } } o{this}; return run([](int x) { return x + 1; }, 10); }
+    int two() { struct O { Local *l; ~O() { l->out += "two "; } } o{this}; { struct O { Local *l; ~O() { l->out += "inner "; } } p{this}; } return run([](int x) { return x + 2; }, 20) + run([](int x) { return x * 3; }, 1) + run([](double x) { return int(x * 4); }, 1); }
+    int a = [](int x) { return x + 100; }(1), b = [](int x) { return x + 200; }(1);
+};
+inline int nested(int k) { return Local().run([k](int x) { return Local().run([x](int y) { return y * 2 + x; }, k); }, 5); }
+inline auto closure = [](int x) { return x + 7; };
+std::string locals();

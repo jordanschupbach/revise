@@ -399,7 +399,7 @@ static int RCC_xaggok(RCC_State *S, RCC_Type *t, RCC_Node *b) {
         memset(&c, 0, sizeof c);
         if (f->ty->kind == RCC_ARRAY && e->ty->kind == RCC_ARRAY && RCC_xisint(e->ty->base) && RCC_xisint(f->ty->base) && RCC_sizeof(S, e->ty->base) != RCC_sizeof(S, f->ty->base)) return 0; /* a string for characters of another size */
         RCC_xics(S, e, f->ty, 0, &c);
-        if (c.rank == RCC_CV_NO && !(f->ty->kind == RCC_ARRAY || RCC_xisclass(f->ty))) return 0;
+        if (c.rank == RCC_CV_NO && !(f->ty->kind == RCC_ARRAY || (RCC_xisclass(f->ty) && RCC_xclsof(f->ty)->isagg))) return 0;
         if (c.rank == RCC_CV_NO) return 1; /* brace elision: too hard to say here */
         e = e->next;
         if (t->kind == RCC_UNION) break;
@@ -415,6 +415,7 @@ static void RCC_xicsbrace(RCC_State *S, RCC_Node *n, RCC_Type *t, int fl, RCC_Ic
     if (t->ref == 1 && !(RCC_xcv(u) & RCC_CONST)) return;
     u = RCC_xuq(S, u);
     if (RCC_xisclass(u) && !RCC_xcomplete(S, u)) return;
+    if (n->b && n->b->op == RCC_N_XDESIG && !RCC_xisagg(S, u)) return; /* {.x = 1} */
     el = RCC_xilist(S, u);
     if (el || u->kind == RCC_ARRAY) {
         RCC_Node *e;
@@ -771,6 +772,7 @@ static RCC_Decl *RCC_xbest(RCC_State *S, RCC_CandIn *in, int nin, RCC_Targ *ex, 
             /* from {x}, only copying may not convert x to the class first */
             RCC_xics(S, a, p->ty, fl & RCC_I_LIST ? d->sp == RCC_SP_CTOR && d->ck >= 10 && (a->op == RCC_N_XBRACE || fl & RCC_I_NOUSER) ? RCC_I_NOUSER : 0 : fl & RCC_I_NOUSER, &c[k]);
             if (c[k].rank == RCC_CV_NO) { bad = 1; break; }
+            if (d->sp == RCC_SP_CTOR && d->ck >= 10 && a->op == RCC_N_XBRACE && c[k].fn && c[k].fn->expl) { bad = 1; break; } /* T({x}) does not copy what only an explicit constructor makes of {x} */
             p = p->next;
         }
         if (bad) continue;
@@ -891,6 +893,10 @@ static int RCC_xnarrows(RCC_State *S, RCC_Node *n, RCC_Type *t) {
     if (RCC_isflo(f) && RCC_isflo(t)) return t->kind < f->kind && n->op != RCC_N_FCONST;
     if (fi && RCC_isflo(t)) return !RCC_xconstval(S, n, &v);
     if (!fi || !ti) return 0;
+    if (f->isenum && !f->fixed && f->idx && t->kind != RCC_BOOL) { /* its values, and not all of the type it is stored as, must fit */
+        const RCC_Type *p = &S->types[f->idx];
+        if (RCC_sizeof(S, t) > RCC_sizeof(S, p) ? RCC_isunsigned(S, p) || !RCC_isunsigned(S, t) : RCC_sizeof(S, t) == RCC_sizeof(S, p) && RCC_isunsigned(S, p) == RCC_isunsigned(S, t)) return 0;
+    }
     if (n->op == RCC_N_MEMBER && n->u.fld->bitw >= 0 && n->u.fld->bitw + (RCC_isunsigned(S, f) && !RCC_isunsigned(S, t)) <= 8 * RCC_sizeof(S, t) && (RCC_isunsigned(S, f) || !RCC_isunsigned(S, t)) && t->kind != RCC_BOOL) return 0; /* all values of the bit-field fit */
     if (RCC_sizeof(S, t) > RCC_sizeof(S, f) && (RCC_isunsigned(S, f) || !RCC_isunsigned(S, t))) return 0;
     if (RCC_sizeof(S, t) == RCC_sizeof(S, f) && RCC_isunsigned(S, f) == RCC_isunsigned(S, t) && t->kind != RCC_BOOL) return 0;

@@ -902,10 +902,11 @@ static void RCC_xfor(RCC_State *S) {
     RCC_xopen(S, &b, NULL);
     RCC_next(S);
     { /* a ':' that does not belong to "? :"? */
-        int q = 0;
-        for (p++; p < e && p->k != ':'; p++) {
+        int q = 0, cond = 0;
+        for (p++; p < e && (p->k != ':' || cond); p++) {
             if (p->k == '(' || p->k == '[' || p->k == '{') p += p->len;
-            else if (p->k == '?') { q = 1; break; }
+            else if (p->k == '?') cond++;
+            else if (p->k == ':') cond--;
             else if (p->k == ';') { q = 2; break; }
         }
         if (q == 2) { /* for (init; decl : range), or an ordinary loop */
@@ -1774,13 +1775,24 @@ static int RCC_xisparm(RCC_State *S, RCC_Tok *pars, const RCC_Sym *y) {
     return 0;
 }
 
+/* Can a lambda here capture the local variable d, or this if d is NULL? Not if a lambda
+   around it does not; then the name in its body may be that of something else. */
+static int RCC_xcanreach(RCC_State *S, const RCC_Decl *d) {
+    const RCC_Lam *l = S->x->c.lam;
+    int i;
+    if (!l || !S->x->fn.thisd) return 1;
+    if (d) return d->leaffn == S->fnid || d->cbuf || S->x->fn.inceval || RCC_xfindcap(S, d) != NULL;
+    for (i = 0; i < l->ncap && !l->cap[i].isthis; i++) {}
+    return i < l->ncap || S->x->c.thisn != NULL;
+}
+
 /* Captures what the tokens [p, e) mention, except for the parameters. */
 static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *p, RCC_Tok *e) {
     RCC_Decl *d;
     int i, dots;
     for (; p < e; p++) {
         if (p->k == RCC_K_this) {
-            if (S->x->c.thisty && l->dflt) { for (i = 0; i < l->ncap && !l->cap[i].isthis; i++) {} if (i == l->ncap) RCC_xaddcap(S, l, NULL, NULL, 0, 1, RCC_xptr(S, S->x->c.thisty), NULL, p->loc); }
+            if (S->x->c.thisty && l->dflt && RCC_xcanreach(S, NULL)) { for (i = 0; i < l->ncap && !l->cap[i].isthis; i++) {} if (i == l->ncap) RCC_xaddcap(S, l, NULL, NULL, 0, 1, RCC_xptr(S, S->x->c.thisty), NULL, p->loc); }
             continue;
         }
         if (p->k != RCC_T_ID && p->k != RCC_K_operator) continue;
@@ -1793,6 +1805,7 @@ static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *p, RC
                 if (v->kind != RCC_D_LOCAL && v->kind != RCC_D_BIND) continue;
                 if (v->kind == RCC_D_LOCAL && v->cbuf && !v->crel && l->dflt == '=' && !(p[-1].k == '&' && p[-2].k != RCC_T_ID && p[-2].k != ')' && p[-2].k != ']' && p[-2].k != RCC_T_NUM)) continue; /* only its value matters */
                 if (v->kind == RCC_D_LOCAL && (!v->ty || RCC_xhasauto(v->ty))) continue; /* being initialized: this is another one, or an error */
+                if (v->kind == RCC_D_LOCAL && !RCC_xcanreach(S, v)) continue;
                 RCC_xcapvar(S, l, p->u.id, v, l->dflt == '&', p->loc);
             }
             continue;
@@ -1800,7 +1813,7 @@ static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *p, RC
         if (S->x->c.thisty && RCC_xisclass(S->x->c.thisty)) { /* a member of the class means this->member */
             RCC_Look k;
             for (i = 0; i < l->ncap && !l->cap[i].isthis; i++) {}
-            if (i < l->ncap || p->k != RCC_T_ID) continue;
+            if (i < l->ncap || p->k != RCC_T_ID || !RCC_xcanreach(S, NULL)) continue;
             if (p[1].k == RCC_T_SCOPE) continue;
             if (RCC_xlookin(S, RCC_xclsof(S->x->c.thisty)->sc, p->u.id, &k) && ((k.d && k.d->kind == RCC_D_FIELD) || k.fn)) RCC_xaddcap(S, l, NULL, NULL, 0, 1, RCC_xptr(S, S->x->c.thisty), NULL, p->loc);
         }
@@ -1906,7 +1919,6 @@ static RCC_Node *RCC_xlambda(RCC_State *S) {
         S->x->evalblk = 0;
         c->d->sc = sc;
         c->d->loc = loc;
-        c->d->val = ++S->x->nlambda;
         c->d->building = 1;
         *memo = c->d;
         l = c->lam = RCC_alloc(S, &S->perm, sizeof *l);
@@ -2026,6 +2038,7 @@ static RCC_Node *RCC_xlambda(RCC_State *S) {
             op->cexpr = op->is_inline = 1;
             op->lam = l;
             RCC_xaddname(S, c->sc, op, op->name);
+            RCC_xordinal(S, c->d);
             l->generic = 1;
         } else {
             memset(&a, 0, sizeof a);
@@ -2047,6 +2060,7 @@ static RCC_Node *RCC_xlambda(RCC_State *S) {
             a.kind = 0;
             op = RCC_xdeclfn(S, c->sc, &dc, &a, 1);
             op->linkc = 0;
+            RCC_xordinal(S, c->d);
             op->btok = body;
             op->defined = 1;
             op->cexpr = op->is_inline = 1;

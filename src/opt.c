@@ -1188,7 +1188,8 @@ static void RCC_tidy(RCC_State *S, RCC_Func *f) {
         for (b = f->entry; b; b = f->blk[b].next)
             for (v = f->blk[b].first; v; v = f->ins[v].next) if (f->ins[v].op != RCC_NOP) RCC_each(S, v, RCC_mapop);
     /* Code like *p++ computes the next p before the last use of the old one, so
-       that they need two registers. Move the addition down. */
+       that they need two registers. Move the addition down, but not between a
+       call and the jump for when it throws, whose target may need the sum. */
     for (b = f->entry; b; b = f->blk[b].next) {
         start = n + 1;
         for (v = f->blk[b].first; v; v = f->ins[v].next) {
@@ -1199,7 +1200,7 @@ static void RCC_tidy(RCC_State *S, RCC_Func *f) {
             RCC_Ins *i = &f->ins[v];
             next = i->next;
             k = i->op == RCC_ADD && f->ins[i->b].op == RCC_ICONST ? last[i->a] : 0;
-            if (!pos[v] || k <= pos[v] || k == n || (first[v] >= start && first[v] <= k) || !pos[at[k]]) { prev = v; continue; }
+            if (!pos[v] || k <= pos[v] || k == n || (first[v] >= start && first[v] <= k) || !pos[at[k]] || (k == n - 1 && f->ins[at[n]].op == RCC_INVOKE)) { prev = v; continue; }
             if (prev) f->ins[prev].next = next;
             else f->blk[b].first = next;
             i->next = f->ins[at[k]].next;

@@ -603,7 +603,7 @@ static RCC_Node *RCC_number(RCC_State *S) {
     RCC_Tok *t = &S->tok;
     uint64_t v;
     int suf, dec, k;
-    char b[128], *e;
+    char small[128], *b = small, *e;
     for (k = t->len; k > 1 && (t->u.s[k - 1] | 32) >= 'f'; k--) /* GNU: 1.0i, 2if, 3Li */
         if (((t->u.s[k - 1] | 32) == 'i' && (k == t->len || t->u.s[k] != '6')) || (t->u.s[k - 1] | 32) == 'j') {
             RCC_Tok save = *t;
@@ -633,8 +633,8 @@ static RCC_Node *RCC_number(RCC_State *S) {
         }
         return RCC_num(S, &S->types[k], (int64_t)v);
     }
-    if (t->len > 120) RCC_error(S, t->loc, "number too long");
     if (t->len > 1 && (t->u.s[1] | 32) == 'x') RCC_since(S, t->loc, 1999, 2017, 1, "a hexadecimal floating constant");
+    if (t->len > 120) b = RCC_alloc(S, &S->tmp, (size_t)t->len + 1);
     memcpy(b, t->u.s, (size_t)t->len);
     b[t->len] = 0;
     k = b[t->len - 1] | 32;
@@ -655,11 +655,11 @@ enum {
     RCC_B_NONE, RCC_B_va_start, RCC_B_va_end, RCC_B_va_arg, RCC_B_va_copy, RCC_B_offsetof, RCC_B_expect, RCC_B_constant_p,
     RCC_B_alloca, RCC_B_unreachable, RCC_B_trap, RCC_B_types_compatible_p, RCC_B_choose_expr,
     RCC_B_frame_address, RCC_B_return_address, RCC_B_prefetch, RCC_B_object_size, RCC_B_atomic,
-    RCC_B_inf, RCC_B_inff, RCC_B_infl, RCC_B_nan, RCC_B_nanf, RCC_B_nanl, RCC_B_real, RCC_B_imag, RCC_B_complex,
+    RCC_B_inf, RCC_B_inff, RCC_B_infl, RCC_B_nan, RCC_B_nanf, RCC_B_nanl, RCC_B_real, RCC_B_imag, RCC_B_complex, RCC_B_pause,
     /* from here on: evaluated by RCC_genbuiltin */
     RCC_B_bswap16, RCC_B_bswap32, RCC_B_bswap64, RCC_B_clz, RCC_B_clzll, RCC_B_ctz, RCC_B_ctzll,
     RCC_B_add_overflow, RCC_B_sub_overflow, RCC_B_mul_overflow,
-    RCC_B_popcount, RCC_B_popcountll, RCC_B_ffs, RCC_B_abs, RCC_B_labs, RCC_B_llabs, RCC_B_isnan, RCC_B_isinf, RCC_B_isfinite, RCC_B_signbit, RCC_B_fabs, RCC_B_sqrt
+    RCC_B_popcount, RCC_B_popcountll, RCC_B_parity, RCC_B_parityll, RCC_B_ffs, RCC_B_abs, RCC_B_labs, RCC_B_llabs, RCC_B_isnan, RCC_B_isinf, RCC_B_isfinite, RCC_B_signbit, RCC_B_fabs, RCC_B_sqrt
 };
 
 static const struct { const char *name; int id; } RCC_builtins[] = {
@@ -667,12 +667,12 @@ static const struct { const char *name; int id; } RCC_builtins[] = {
     {"offsetof", RCC_B_offsetof}, {"expect", RCC_B_expect}, {"constant_p", RCC_B_constant_p}, {"alloca", RCC_B_alloca},
     {"unreachable", RCC_B_unreachable}, {"trap", RCC_B_trap}, {"types_compatible_p", RCC_B_types_compatible_p},
     {"choose_expr", RCC_B_choose_expr}, {"frame_address", RCC_B_frame_address}, {"return_address", RCC_B_return_address},
-    {"prefetch", RCC_B_prefetch}, {"object_size", RCC_B_object_size},
+    {"prefetch", RCC_B_prefetch}, {"object_size", RCC_B_object_size}, {"ia32_pause", RCC_B_pause},
     {"inf", RCC_B_inf}, {"inff", RCC_B_inff}, {"infl", RCC_B_infl}, {"huge_val", RCC_B_inf}, {"huge_valf", RCC_B_inff},
     {"huge_vall", RCC_B_infl}, {"nan", RCC_B_nan}, {"nanf", RCC_B_nanf}, {"nanl", RCC_B_nanl},
     {"bswap16", RCC_B_bswap16}, {"bswap32", RCC_B_bswap32}, {"bswap64", RCC_B_bswap64}, {"clz", RCC_B_clz},
     {"clzl", RCC_B_clzll}, {"clzll", RCC_B_clzll}, {"ctz", RCC_B_ctz}, {"ctzl", RCC_B_ctzll}, {"ctzll", RCC_B_ctzll},
-    {"popcount", RCC_B_popcount}, {"popcountl", RCC_B_popcountll}, {"popcountll", RCC_B_popcountll}, {"ffs", RCC_B_ffs},
+    {"popcount", RCC_B_popcount}, {"popcountl", RCC_B_popcountll}, {"popcountll", RCC_B_popcountll}, {"parity", RCC_B_parity}, {"parityl", RCC_B_parityll}, {"parityll", RCC_B_parityll}, {"ffs", RCC_B_ffs},
     {"abs", RCC_B_abs}, {"labs", RCC_B_labs}, {"llabs", RCC_B_llabs},
     {"isnan", RCC_B_isnan}, {"isinf", RCC_B_isinf}, {"isinf_sign", RCC_B_isinf}, {"isfinite", RCC_B_isfinite}, {"signbit", RCC_B_signbit},
     {"signbitf", RCC_B_signbit}, {"signbitl", RCC_B_signbit}, {"fabs", RCC_B_fabs}, {"fabsf", RCC_B_fabs}, {"fabsl", RCC_B_fabs},
@@ -879,7 +879,7 @@ static RCC_Node *RCC_builtin(RCC_State *S, int id, uint32_t loc) {
         n = RCC_flt(S, &S->types[id == RCC_B_nan ? RCC_DOUBLE : id == RCC_B_nanf ? RCC_FLOAT : RCC_LDOUBLE], -(zero / zero));
         break;
     }
-    case RCC_B_unreachable: case RCC_B_trap:
+    case RCC_B_unreachable: case RCC_B_trap: case RCC_B_pause:
         n = RCC_bnode(S, id, NULL);
         n->ty = &S->types[RCC_VOID];
         break;
@@ -911,7 +911,7 @@ static RCC_Node *RCC_builtin(RCC_State *S, int id, uint32_t loc) {
         if (id == RCC_B_bswap64) n->ty = &S->types[RCC_ULLONG];
         if (id == RCC_B_fabs || id == RCC_B_sqrt) n->ty = RCC_isflo(a->ty) ? a->ty->uq : &S->types[RCC_DOUBLE];
         if (id >= RCC_B_abs && id <= RCC_B_llabs) n->ty = &S->types[id == RCC_B_abs ? RCC_INT : id == RCC_B_labs ? RCC_LONG : RCC_LLONG];
-        t = id >= RCC_B_abs && id <= RCC_B_llabs ? n->ty : id == RCC_B_bswap64 || id == RCC_B_clzll || id == RCC_B_ctzll || id == RCC_B_popcountll ? &S->types[RCC_ULLONG]
+        t = id >= RCC_B_abs && id <= RCC_B_llabs ? n->ty : id == RCC_B_bswap64 || id == RCC_B_clzll || id == RCC_B_ctzll || id == RCC_B_popcountll || id == RCC_B_parityll ? &S->types[RCC_ULLONG]
             : id >= RCC_B_isnan ? (RCC_isflo(a->ty) ? a->ty->uq : &S->types[RCC_DOUBLE]) : &S->types[RCC_UINT];
         n->a = RCC_cast(S, a, t);
     }
@@ -982,6 +982,7 @@ static int RCC_genbuiltin(RCC_State *S, RCC_Node *n) {
         S->cur = 0;
         return 0;
     }
+    case RCC_B_pause: RCC_op(S, RCC_FENCE, 0, 0, 0, 2); return 0;
     case RCC_B_frame_address: return RCC_vaframe(S, 2);
     case RCC_B_return_address: return RCC_load(S, RCC_I64, RCC_vaframe(S, 2), 8, 0);
     case RCC_B_bswap16:
@@ -990,6 +991,7 @@ static int RCC_genbuiltin(RCC_State *S, RCC_Node *n) {
     case RCC_B_clz: case RCC_B_clzll: return RCC_op(S, RCC_CLZ, RCC_I32, v, 0, 0);
     case RCC_B_ctz: case RCC_B_ctzll: return RCC_op(S, RCC_CTZ, RCC_I32, v, 0, 0);
     case RCC_B_popcount: case RCC_B_popcountll: return RCC_popcount(S, v, ty);
+    case RCC_B_parity: case RCC_B_parityll: return RCC_bin(S, RCC_AND, RCC_I32, RCC_popcount(S, v, ty), RCC_iconst(S, RCC_I32, 1));
     case RCC_B_ffs: /* (ctz(x | 1 << 31) + 1) * (x != 0) */
         x = RCC_op(S, RCC_CTZ, RCC_I32, RCC_bin(S, RCC_OR, ty, v, RCC_iconst(S, ty, INT32_MIN)), 0, 0);
         x = RCC_bin(S, RCC_ADD, RCC_I32, x, RCC_iconst(S, RCC_I32, 1));
@@ -998,9 +1000,13 @@ static int RCC_genbuiltin(RCC_State *S, RCC_Node *n) {
     case RCC_B_isinf: case RCC_B_isfinite: case RCC_B_signbit:
         /* look at the bits, in memory for types without an integer twin */
         s = RCC_slotaddr(S, RCC_newslot(S, 16, 16));
-        if (ty == RCC_LD && id != RCC_B_signbit) {
-            v = RCC_convert(S, v, &S->types[RCC_LDOUBLE], &S->types[RCC_DOUBLE]);
-            ty = RCC_F64;
+        if (ty == RCC_LD && id != RCC_B_signbit) { /* the exponent is all ones; a NaN has a fraction, too */
+            int x64 = S->arch == RCC_X64;
+            RCC_store(S, ty, s, 0, v, 0);
+            x = RCC_bin(S, RCC_AND, RCC_I32, RCC_load(S, RCC_U16, s, x64 ? 8 : 14, 0), RCC_iconst(S, RCC_I32, 0x7fff));
+            x = RCC_bin(S, id == RCC_B_isinf ? RCC_EQ : RCC_NE, RCC_I32, x, RCC_iconst(S, RCC_I32, 0x7fff));
+            if (id == RCC_B_isfinite) return x;
+            return RCC_bin(S, RCC_AND, RCC_I32, x, RCC_bin(S, RCC_FEQ, RCC_I32, v, v));
         }
         RCC_store(S, ty, s, 0, v, 0);
         if (id == RCC_B_signbit) {

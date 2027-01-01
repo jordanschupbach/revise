@@ -204,6 +204,20 @@ static int RCC_xfixarg(RCC_State *S, RCC_Tmpl *tm, int i, const RCC_Targ *v, RCC
         return 1;
     }
     if (RCC_xhasauto(t)) { RCC_Targ q[1]; memset(q, 0, sizeof q); return t->dep || t->ref || !g->ty || t->uq->xk == RCC_XK_AUTO || t->xk == RCC_XK_DECLAUTO || RCC_xunify(S, t->uq, g->ty->uq, q, 1); }
+    if (RCC_xisclass(g->ty) && !RCC_xisclass(t) && !g->ty->dep && !t->dep) { /* such as get<i>, where i is an integral_constant */
+        RCC_Node *n = RCC_xbindarg(S, tm->sc, S->x->y_this, g)->init;
+        RCC_Ics c;
+        int ok = 0;
+        if (!n) return 0;
+        memset(&c, 0, sizeof c);
+        RCC_xpushfn(S);
+        RCC_xevalfn(S);
+        RCC_xics(S, n, t, 0, &c);
+        if (c.rank != RCC_CV_NO) ok = RCC_xconstant(S, RCC_xconvert(S, n, t, 0, "template argument"), t, g);
+        RCC_xdropfn(S);
+        RCC_xpopfn(S);
+        return ok;
+    }
     if (RCC_xisclass(g->ty) || RCC_xisclass(t)) return g->ty->uq == t->uq;
     if (g->ty->xk == RCC_XK_MEMPTR && t->xk == RCC_XK_MEMPTR && !g->ty->dep && !t->dep && g->ty->cls->uq != t->cls->uq) return 0; /* no conversion to a derived class */
     if (g->k == RCC_A_VAL && t->uq == g->ty->uq) { g->ty = t; return 1; }
@@ -1467,7 +1481,7 @@ static RCC_Decl *RCC_xaddrofovl(RCC_State *S, RCC_Node *n, RCC_Type *want) {
             RCC_Decl *t = d;
             if (!want && !o->hasargs) continue;
             d = RCC_xdeduce(S, d, o->args, o->hasargs ? o->nargs : 0, NULL, 0, NULL, want, 0);
-            if (!d && want && want->scoped) d = RCC_xdeduce(S, t, o->args, o->hasargs ? o->nargs : 0, NULL, 0, NULL, RCC_xfunc(S, want->base, want->params, want->variadic, want->fq, 0), 0);
+            if (!d && want) d = RCC_xdeduce(S, t, o->args, o->hasargs ? o->nargs : 0, NULL, 0, NULL, RCC_xfunc(S, want->base, want->params, want->variadic, want->fq, !want->scoped), 0); /* the other one, with or without noexcept */
             if (!d) continue;
             if (want && want->scoped) { RCC_xnxtype(S, d); if (!d->ty->scoped) continue; }
             if (want) { RCC_xneedret(S, d); if (!RCC_xsamesig(d->ty, want, 1) || d->ty->base != want->base) continue; }

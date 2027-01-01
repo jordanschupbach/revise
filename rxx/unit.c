@@ -40,7 +40,71 @@ static const char RCC_cxxdefs[] =
     "void operator delete(void *, __SIZE_TYPE__) noexcept; void operator delete[](void *, __SIZE_TYPE__) noexcept;\n"
     "void *operator new(__SIZE_TYPE__, std::align_val_t); void *operator new[](__SIZE_TYPE__, std::align_val_t);\n"
     "void operator delete(void *, std::align_val_t) noexcept; void operator delete[](void *, std::align_val_t) noexcept;\n"
-    "void operator delete(void *, __SIZE_TYPE__, std::align_val_t) noexcept; void operator delete[](void *, __SIZE_TYPE__, std::align_val_t) noexcept;\n#pragma __rxx_begin\n";
+    "void operator delete(void *, __SIZE_TYPE__, std::align_val_t) noexcept; void operator delete[](void *, __SIZE_TYPE__, std::align_val_t) noexcept;\n";
+
+/* 128-bit integers: also a class, in a namespace where only its own uses find the
+   operators. res is the type that the operands are converted to. As in g++, the
+   library divides; it does not where the arguments are passed differently. */
+static const char RCC_cxxint128[] =
+    "#undef __uint128_t\n"
+    "namespace __rxx {\n"
+    "typedef __UINT64_TYPE__ U; typedef __INT64_TYPE__ I;\n"
+    "template<bool S> struct __rxx_int128;\n"
+    "template<bool> struct en {}; template<> struct en<true> { typedef int type; };\n"
+    "template<class T> struct kind { static const int k = __is_floating_point(T) ? 3 : __is_integral(T) || (__is_enum(T) && !__is_scoped_enum(T)) ? 1 : 0; };\n"
+    "template<bool S> struct kind<__rxx_int128<S>> { static const int k = S ? 4 : 5; };\n"
+    "template<bool S> struct wide { typedef __rxx_int128<S> type; }; template<class T> struct same { typedef T type; };\n"
+    "template<class A, class B, int K = kind<A>::k * 8 + kind<B>::k> struct res {};\n"
+    "template<class A, class B> struct res<A, B, 33> : wide<true> {}; template<class A, class B> struct res<A, B, 12> : wide<true> {}; template<class A, class B> struct res<A, B, 36> : wide<true> {};\n"
+    "template<class A, class B> struct res<A, B, 41> : wide<false> {}; template<class A, class B> struct res<A, B, 13> : wide<false> {}; template<class A, class B> struct res<A, B, 44> : wide<false> {};\n"
+    "template<class A, class B> struct res<A, B, 37> : wide<false> {}; template<class A, class B> struct res<A, B, 45> : wide<false> {};\n"
+    "template<class A, class B> struct res<A, B, 35> : same<B> {}; template<class A, class B> struct res<A, B, 43> : same<B> {};\n"
+    "template<class A, class B> struct res<A, B, 28> : same<A> {}; template<class A, class B> struct res<A, B, 29> : same<A> {};\n"
+    "template<bool S> struct __attribute__((aligned(16))) __rxx_int128 {\n"
+    "typedef __rxx_int128 X; U lo, hi;\n"
+    "__rxx_int128() = default; constexpr __rxx_int128(U h, U l) : lo(l), hi(h) {}\n"
+    "template<class T> static constexpr X from(T v) { if constexpr (__is_floating_point(T)) { T m = v < 0 ? -v : v; U h = (U)(m / 18446744073709551616.0L); X r(h, (U)(m - (T)h * (T)18446744073709551616.0L)); return v < 0 ? -r : r; } else return X(v < 0 ? ~(U)0 : 0, (U)v); }\n"
+    "template<class T, class = typename en<kind<T>::k == 1 || kind<T>::k == 3>::type> constexpr __rxx_int128(T v) : __rxx_int128(from(v)) {}\n"
+    "constexpr __rxx_int128(const __rxx_int128<!S> &v) : lo(v.lo), hi(v.hi) {}\n"
+    "template<class T> static constexpr T real(U h, U l) { if constexpr (sizeof(T) > 8) return (T)h * 18446744073709551616.0L + (T)l; else { if (!h) return (T)l; int n = __builtin_clzll(h); if (n) { h = h << n | l >> (64 - n); l <<= n; } T r = (T)(h | (l != 0)); for (n = 64 - n; n; n--) r *= 2; return r; } }\n"
+    "template<class T, class = typename en<__is_arithmetic(T)>::type> constexpr operator T() const { if constexpr (__is_floating_point(T)) { if (S && (I)hi < 0) { X r = -*this; return -real<T>(r.hi, r.lo); } return real<T>(hi, lo); } else if constexpr (__is_same(T, bool)) return (lo | hi) != 0; else return (T)lo; }\n"
+    "constexpr X operator+() const { return *this; } constexpr X operator~() const { return X(~hi, ~lo); } constexpr X operator-() const { return X(~hi + !lo, 0 - lo); }\n"
+    "constexpr X &operator++() { hi += !++lo; return *this; } constexpr X &operator--() { hi -= !lo--; return *this; }\n"
+    "constexpr X operator++(int) { X r = *this; ++*this; return r; } constexpr X operator--(int) { X r = *this; --*this; return r; } };\n"
+    "extern \"C\" { __rxx_int128<false> __udivti3(__rxx_int128<false>, __rxx_int128<false>) noexcept; __rxx_int128<false> __umodti3(__rxx_int128<false>, __rxx_int128<false>) noexcept; }\n"
+    "template<class T> constexpr T add(T a, T b) { return a + b; } template<class T> constexpr T sub(T a, T b) { return a - b; } template<class T> constexpr T mul(T a, T b) { return a * b; } template<class T> constexpr T div(T a, T b) { return a / b; }\n"
+    "template<class T> constexpr bool lt(T a, T b) { return a < b; } template<class T> constexpr bool eq(T a, T b) { return a == b; }\n"
+    "#define T(n) template<bool S> constexpr __rxx_int128<S> n(__rxx_int128<S> a, __rxx_int128<S> b)\n"
+    "#define X __rxx_int128<S>\n"
+    "#define Y __rxx_int128<false>\n"
+    "T(add) { U l = a.lo + b.lo; return X(a.hi + b.hi + (l < b.lo), l); } T(sub) { return X(a.hi - b.hi - (a.lo < b.lo), a.lo - b.lo); }\n"
+    "T(band) { return X(a.hi & b.hi, a.lo & b.lo); } T(bor) { return X(a.hi | b.hi, a.lo | b.lo); } T(bxor) { return X(a.hi ^ b.hi, a.lo ^ b.lo); }\n"
+    "T(mul) { U m = 0xffffffff, p = a.lo & m, q = a.lo >> 32, r = b.lo & m, s = b.lo >> 32, x = p * r, y = q * r + (x >> 32), z = p * s + (y & m); return X(q * s + (y >> 32) + (z >> 32) + a.lo * b.hi + a.hi * b.lo, a.lo * b.lo); }\n"
+    "template<bool S> constexpr bool lt(X a, X b) { return a.hi == b.hi ? a.lo < b.lo : S ? (I)a.hi < (I)b.hi : a.hi < b.hi; } template<bool S> constexpr bool eq(X a, X b) { return a.lo == b.lo && a.hi == b.hi; }\n"
+    "template<bool S> constexpr X shl(X a, int n) { return n & 64 ? X(a.lo << (n & 63), 0) : n ? X(a.hi << n | a.lo >> (64 - n), a.lo << n) : a; }\n"
+    "template<bool S> constexpr X shr1(X a, int n) { U s = S && (I)a.hi < 0 ? ~(U)0 : 0, h = S ? (U)((I)a.hi >> (n & 63)) : a.hi >> (n & 63); return n & 64 ? X(s, h) : n ? X(h, a.lo >> n | a.hi << (64 - n)) : a; }\n"
+    "constexpr Y slowdiv(Y a, Y b, bool rem) { Y q(0, 0), r(0, 0); for (int i = 127; i >= 0; i--) { r = shl(r, 1); r.lo |= shr1(a, i).lo & 1; q = shl(q, 1); if (!lt(r, b)) { r = sub(r, b); q.lo |= 1; } } return rem ? r : q; }\n"
+    "constexpr Y udiv(Y a, Y b, bool rem) { if (!(a.hi | b.hi)) return Y(0, rem ? a.lo % b.lo : a.lo / b.lo);\n"
+    "#ifndef _WIN32\n"
+    "if (!__builtin_is_constant_evaluated()) return rem ? __umodti3(a, b) : __udivti3(a, b);\n"
+    "#endif\n"
+    "return slowdiv(a, b, rem); }\n"
+    "T(div) { bool n = S && (I)a.hi < 0, m = S && (I)b.hi < 0; X r(udiv(Y(n ? -a : a), Y(m ? -b : b), false)); return n != m ? -r : r; }\n"
+    "T(mod) { bool n = S && (I)a.hi < 0; X r(udiv(Y(n ? -a : a), Y(S && (I)b.hi < 0 ? -b : b), true)); return n ? -r : r; }\n"
+    "#undef T\n"
+    "#undef X\n"
+    "#undef Y\n"
+    "#define T template<class A, class B, class R = typename res<A, B>::type> constexpr\n"
+    "#define O(o, f) T R operator o(A a, B b) { return f((R)a, (R)b); } T A &operator o##=(A &a, B b) { return a = (A)f((R)a, (R)b); }\n"
+    "O(+, add) O(-, sub) O(*, mul) O(/, div) O(%, mod) O(&, band) O(|, bor) O(^, bxor)\n"
+    "T bool operator==(A a, B b) { return eq((R)a, (R)b); } T bool operator!=(A a, B b) { return !eq((R)a, (R)b); } T bool operator<(A a, B b) { return lt((R)a, (R)b); } T bool operator>(A a, B b) { return lt((R)b, (R)a); }\n"
+    "T bool operator<=(A a, B b) { return kind<R>::k == 3 ? (lt((R)a, (R)b) || eq((R)a, (R)b)) : !lt((R)b, (R)a); } T bool operator>=(A a, B b) { return b <= a; }\n"
+    "T auto operator<<(A a, B b) { if constexpr (kind<A>::k > 3) return shl(a, (int)b); else return a << (int)b; } T auto operator>>(A a, B b) { if constexpr (kind<A>::k > 3) return shr1(a, (int)b); else return a >> (int)b; }\n"
+    "T A &operator<<=(A &a, B b) { return a = (A)(a << (int)b); } T A &operator>>=(A &a, B b) { return a = (A)(a >> (int)b); }\n"
+    "#undef T\n"
+    "#undef O\n"
+    "}\n"
+    "typedef __rxx::__rxx_int128<true> __int128, __int128_t; typedef __rxx::__rxx_int128<false> __uint128_t;\n";
 
 /* The feature macros, without __cpp_: first version, name, value. Later
    lines replace earlier ones. */
@@ -93,6 +157,9 @@ static void RCC_xdefs(RCC_State *S, RCC_Buf *b) {
     S->id_has_cattr = RCC_intern(S, "__has_cpp_attribute");
     if (S->std >= 2017) RCC_puts(S, b, "#define __STDCPP_DEFAULT_NEW_ALIGNMENT__ 16\n");
     RCC_puts(S, b, RCC_cxxdefs);
+    RCC_puts(S, b, RCC_cxxint128);
+    if (S->os == RCC_WINDOWS) RCC_puts(S, b, "#define _INT128_DEFINED\n#define __int8 char\n#define __int16 short\n#define __int32 int\n#define __int64 long long\n"); /* or mingw's headers declare __int128 */
+    RCC_puts(S, b, "#pragma __rxx_begin\n");
     if (S->os == RCC_LINUX) RCC_puts(S, b, "#define _GNU_SOURCE 1\n");
     if (S->std >= 2026) RCC_puts(S, b, "#define _Float16 __rxx_f16\n"); /* only a name, which <simd> asks about */
     if (S->os == RCC_LINUX && S->arch == RCC_ARM64) RCC_puts(S, b, "#define __Float32x4_t struct __rxx_f32x4\n#define __Float64x2_t struct __rxx_f64x2\n"); /* named by glibc's math.h, for functions that we never call */
@@ -113,7 +180,7 @@ static void RCC_xsetup1(RCC_State *S) {
         RCC_Y(y_override, "override"), RCC_Y(y_c, "\"C\""), RCC_Y(y_cxx, "\"C++\""), RCC_Y(y_new, "operator new"), RCC_Y(y_delete, "operator delete"), RCC_Y(y_newa, "operator new[]"),
         RCC_Y(y_deletea, "operator delete[]"), RCC_Y(y_comma, "operator,"), RCC_Y(y_value, "value"), RCC_Y(y_type, "type"), RCC_Y(y_deref, "operator*"),
         RCC_Y(y_tsize, "tuple_size"), RCC_Y(y_telem, "tuple_element"), RCC_Y(y_defer, "__defer"),
-        RCC_Y(y_cplx, "__rxx_complex"), RCC_Y(y_real, "__real__"), RCC_Y(y_imag, "__imag__"), RCC_Y(y_dir, " using"),
+        RCC_Y(y_cplx, "__rxx_complex"), RCC_Y(y_wide, "__rxx_int128"), RCC_Y(y_int128, "__int128"), RCC_Y(y_uint128, "__uint128_t"), RCC_Y(y_real, "__real__"), RCC_Y(y_imag, "__imag__"), RCC_Y(y_dir, " using"),
         RCC_Y(y_coawait, "operator co_await"), RCC_Y(y_cotraits, "coroutine_traits"), RCC_Y(y_cohandle, "coroutine_handle")};
 #undef RCC_Y
     size_t i;
@@ -264,7 +331,7 @@ static int RCC_xoption(RCC_State *S, const char *o) {
 /* Where the headers of the C++ library are. */
 static void RCC_xpaths(RCC_State *S, int native) {
     static const char *const at[] = {"/usr/include/c++/%d", "/usr/include/%s-linux-gnu/c++/%d", "/usr/include/c++/%d/%s-linux-gnu", "/usr/include/c++/%d/backward"};
-    const char *cpu = S->arch == RCC_X64 ? "x86_64" : "aarch64";
+    const char *cpu = S->arch == RCC_X64 ? "x86_64" : "aarch64", *rp;
     int v, i;
     RCC_addpaths(S, &S->ipath, &S->nipath, &S->cipath, RCC_targetenv(S, native, "CXX_INCLUDE_PATH"));
 #ifdef RCC_DEFAULT_CXX_INCLUDE
@@ -280,8 +347,9 @@ static void RCC_xpaths(RCC_State *S, int native) {
         }
     }
     if (S->os == RCC_MACOS) RCC_addsdk(S, &S->ipath, &S->nipath, &S->cipath, "usr/include/c++/v1");
-    if (!S->rpath) S->rpath = RCC_targetenv(S, native, "RPATH"); /* where programs find libstdc++, if not in a system directory */
+    rp = RCC_targetenv(S, native, "RPATH"); /* where programs find libstdc++, if not in a system directory */
 #ifdef RCC_DEFAULT_RPATH
-    if (native && !S->rpath) S->rpath = RCC_DEFAULT_RPATH;
+    if (native && !rp) rp = RCC_DEFAULT_RPATH;
 #endif
+    if (rp && *rp) RCC_addrpath(S, rp, strlen(rp)); /* after those of -rpath */
 }

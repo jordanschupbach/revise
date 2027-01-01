@@ -200,6 +200,7 @@ typedef struct RCC_Scp {
     struct RCC_Cls *cls;
     struct RCC_Lctx *lc;     /* local classes: the context of the enclosing function */
     RCC_Decl *infn;          /* ... and that function */
+    RCC_Decl *ofvar; RCC_Sym *ofmem; /* closures outside of functions: the variable or member they initialize */
     RCC_Decl **bind; int nbind; /* template parameters and their arguments */
     struct RCC_Scp **use; int nuse, cuse; /* using directives and inline namespaces */
     struct RCC_Lctx *lcur;   /* the set in which bind is visible now */
@@ -471,7 +472,7 @@ typedef struct RCC_Fn {
 
 typedef struct RCC_CRel { struct RCC_CRel *next; int64_t off, add; RCC_Decl *d; int link; } RCC_CRel; /* an address in constant data */
 
-typedef struct { RCC_Buf b; const void *sub[256]; int nsub; const RCC_Decl *fn; } RCC_Mg; /* a name being mangled */
+typedef struct { RCC_Buf b; const void *sub[256]; int nsub, in; const RCC_Decl *fn; } RCC_Mg; /* a name being mangled */
 typedef struct { RCC_Scp *s[64]; int n; RCC_Type *seen[64]; int nseen; } RCC_Assoc; /* associated namespaces */
 typedef struct { RCC_Node **tail; int holes; RCC_Node *self; int paren; uint32_t at; } RCC_Agg; /* paren: written as T(...) */
 typedef struct { struct RCC_VTab *t; RCC_Cls *l, *m; int64_t moff; const RCC_Cls *prim[64], *seen[64]; int nprim, nseen; } RCC_VB;
@@ -494,6 +495,7 @@ typedef struct RCC_Cx {
     RCC_Lam *lam;
     int npack;               /* parameter packs that are bound here */
     RCC_Decl *infn;
+    RCC_Decl *ofvar; RCC_Sym *ofmem; /* what is being initialized, outside of functions */
     const RCC_Decl *fr;      /* the function whose declaration is being read, for access.c */
     int tpbase;              /* template parameters outside the current list */
     int throws, ntemps;      /* counted, to see what an expression contains */
@@ -532,7 +534,7 @@ struct RCC_XState {
     uint32_t tyid;
     RCC_Type *t_null, *t_c16, *t_f128, *t_c32, *t_c8, *t_dep, *t_ovl, *t_brace, *t_auto, *t_dauto, *t_pmf, *t_bool, *t_int, *t_char;
     RCC_Sym *y_main, *y_ctor, *y_dtor, *y_conv, *y_call, *y_index, *y_asg, *y_arrow, *y_std, *y_begin, *y_end, *y_get, *y_this,
-            *y_final, *y_override, *y_c, *y_cxx, *y_new, *y_delete, *y_newa, *y_deletea, *y_comma, *y_value, *y_type, *y_deref, *y_tsize, *y_telem, *y_defer, *y_cplx, *y_real, *y_imag, *y_dir, *y_coawait, *y_cotraits, *y_cohandle, *y_export, *y_module, *y_import;
+            *y_final, *y_override, *y_c, *y_cxx, *y_new, *y_delete, *y_newa, *y_deletea, *y_comma, *y_value, *y_type, *y_deref, *y_tsize, *y_telem, *y_defer, *y_cplx, *y_wide, *y_int128, *y_uint128, *y_real, *y_imag, *y_dir, *y_coawait, *y_cotraits, *y_cohandle, *y_export, *y_module, *y_import;
     struct RCC_Mods *mods;  /* see module.c */
     uint8_t exporting, nomod, merged, inadl; /* inside of an export declaration; inside of extern "C" or "C++" */
     RCC_Sym *opsym[RCC_T_KW];
@@ -560,7 +562,7 @@ struct RCC_XState {
     struct { RCC_Tok *at, *after, tok; RCC_Id id; RCC_Scp *sc; RCC_Lctx *lc; int pidx, serial; uint8_t dep; } idc;
     int ndirs; /* using directives */
     int serial, hastags, trail; /* trail: a trailing return type follows */
-    int nlambda, nanon, unnamed, nfn;
+    int nanon, unnamed, nfn;
     /* constant evaluation */
     RCC_Obj *obj; int nobj, cobj, lastobj;
     RCC_Type *t_corofn;                        /* void(void *) */

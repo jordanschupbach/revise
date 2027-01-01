@@ -38,6 +38,11 @@ static int RCC_leaf(RCC_State *S, int op, int ty, int a, int64_t imm) {
     return S->leaftab[h] = RCC_newins(S, &t);
 }
 
+static int RCC_ldconst(RCC_State *S, long double f);
+
+/* Floating-point zero. A long double constant always lives in memory. */
+static int RCC_fzero(RCC_State *S, int ty) { return RCC_leaf(S, RCC_FCONST, ty, ty == RCC_LD ? RCC_ldconst(S, 0) : 0, 0); }
+
 static int RCC_iconst(RCC_State *S, int ty, int64_t v) {
     return RCC_leaf(S, RCC_ICONST, ty, 0, ty == RCC_I32 ? (int32_t)v : v);
 }
@@ -277,7 +282,7 @@ static int RCC_simplify(RCC_State *S, RCC_Ins *t) {
     int64_t k;
     if (op == RCC_BITCAST) {
         a = RCC_I(t->a);
-        if (a->op == RCC_ICONST && !a->imm) return RCC_leaf(S, RCC_FCONST, ty, 0, 0);
+        if (a->op == RCC_ICONST && !a->imm) return RCC_fzero(S, ty);
         return a->op == RCC_BITCAST && RCC_I(a->a)->ty == ty ? a->a : 0;
     }
     if (RCC_EXT_VECTORS && op == RCC_VEC) return RCC_vecsimplify(S, t);

@@ -866,6 +866,7 @@ static RCC_Node *RCC_xnsdmi(RCC_State *S, RCC_Cls *c, RCC_Field *f, RCC_Node *se
     RCC_xnewlctx(S, S->x->c.lc);
     S->x->c.thisn = self;
     S->x->c.thisty = c->ty;
+    S->x->c.ofmem = f->name;
     n = RCC_xparseinit(S, &t, f->loc);
     S->x->dloc = dloc;
     S->x->dfn = fn;
@@ -1040,8 +1041,13 @@ static RCC_Decl *RCC_xstatictemp(RCC_State *S, RCC_Type *t) {
 /* Parses the initializer at the current token, and finds out what it is:
    d->cstate is 2 for a constant, 3 if code must run, 4 if there is nothing. */
 static RCC_Node *RCC_xvarinit(RCC_State *S, RCC_Decl *d, RCC_Type **t) {
+    RCC_Decl *of = S->x->c.ofvar;
+    RCC_Node *n;
     if (d->bind) return RCC_xbindget(S, d->bind, (int)d->val, t, d->loc)->a;
-    return d->name && !strncmp(d->name->name, "_ZB.", 4) ? RCC_xbindinit(S, t, d->loc) : RCC_xparseinit(S, t, d->loc);
+    S->x->c.ofvar = d;
+    n = d->name && !strncmp(d->name->name, "_ZB.", 4) ? RCC_xbindinit(S, t, d->loc) : RCC_xparseinit(S, t, d->loc);
+    S->x->c.ofvar = of;
+    return n;
 }
 
 static void RCC_xsetup(RCC_State *S, RCC_Decl *d) {
@@ -1121,11 +1127,15 @@ static void RCC_xneedvar(RCC_State *S, RCC_Decl *d) {
     if (d->cexpr || (d->ty->quals & RCC_CONST && !d->tls && (RCC_xisint(d->ty) || d->ty->isenum)) || RCC_xhasauto(d->ty) || d->ty->xk == RCC_XK_CTAD || (d->ty->kind == RCC_ARRAY && d->ty->len < 0)) RCC_xstaticvar(S, d);
 }
 
+/* The part of a mangled name that other names are built from; a variable at
+   global scope has its plain name, which needs its length in front. */
+static const char *RCC_xencoding(RCC_State *S, const char *n) { return n[0] == '_' && n[1] == 'Z' ? n + 2 : RCC_fmt(S, "%d%s", (int)strlen(n), n); }
+
 static RCC_Decl *RCC_xguardvar(RCC_State *S, RCC_Decl *d) {
     const char *n;
     RCC_Decl *g;
     n = RCC_xmangle(S, d);
-    n = RCC_fmt(S, "_ZGV%s", n[0] == '_' && n[1] == 'Z' ? n + 2 : n);
+    n = RCC_fmt(S, "_ZGV%s", RCC_xencoding(S, n));
     if (d->is_static || RCC_xinternal(S, d)) n = RCC_fmt(S, "%s.%d", n, ++S->x->nstatic);
     g = RCC_xspecial(S, n, RCC_D_VAR, &S->types[RCC_LLONG], RCC_SP_GUARD);
     g->defined = 1;
@@ -1247,7 +1257,7 @@ static void RCC_xoncefn(RCC_State *S, RCC_Decl *d, RCC_Decl *g, RCC_Decl **v, in
 /* A function for the thread_local variable d that is known to other files. */
 static RCC_Decl *RCC_xtlsfn(RCC_State *S, RCC_Decl *d, const char *kind, RCC_Type *ret) {
     const char *n = RCC_xmangle(S, d);
-    return RCC_xspecial(S, RCC_fmt(S, "%s%s", kind, n[0] == '_' && n[1] == 'Z' ? n + 2 : RCC_fmt(S, "%d%s", (int)strlen(n), n)), RCC_D_FUNC, RCC_xfunc(S, ret, NULL, 0, 0, 0), RCC_SP_INITFN);
+    return RCC_xspecial(S, RCC_fmt(S, "%s%s", kind, RCC_xencoding(S, n)), RCC_D_FUNC, RCC_xfunc(S, ret, NULL, 0, 0, 0), RCC_SP_INITFN);
 }
 
 /* The one that initializes it. */
@@ -1457,8 +1467,8 @@ static void RCC_xdrain(RCC_State *S) {
         if (x->ipend == x->npend && !RCC_xtlsend(S) && !RCC_xwritefns(S) && x->ipend == x->npend) break;
     }
     for (i = 0; i < x->ntls; i++) if (!RCC_xinternal(S, x->tls[i])) { /* other files call it by the name of the variable */
-        RCC_LSym *y = &S->lsym[RCC_link(S, x->tlsfn)], *z = &S->lsym[RCC_link(S, RCC_xtlsname(S, x->tls[i]))];
-        y = &S->lsym[x->tlsfn->link - 1];
+        int from = RCC_link(S, x->tlsfn), to = RCC_link(S, RCC_xtlsname(S, x->tls[i])); /* they may move S->lsym */
+        RCC_LSym *y = &S->lsym[from], *z = &S->lsym[to];
         z->sec = y->sec;
         z->val = y->val;
         z->size = y->size;

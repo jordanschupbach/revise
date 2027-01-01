@@ -33,6 +33,7 @@ static void RCC_xsnapshot(RCC_State *S, RCC_Scp *s) {
     int i, n = 0;
     s->lc = S->x->c.lc;
     s->infn = S->x->c.infn;
+    if (!s->infn) { s->ofvar = S->x->c.ofvar; s->ofmem = S->x->c.ofmem; }
     s->pidx = S->x->c.pidx;
     s->snap = RCC_alloc(S, &S->perm, (size_t)(S->nscope + 1) * sizeof *s->snap);
     for (i = 0; i < S->nscope; i++) {
@@ -134,10 +135,10 @@ static RCC_Type *RCC_xclassspec(RCC_State *S, RCC_Decl *a) {
         d = c->d;
         d->loc = loc;
         S->x->c.sc = old;
-        if (!id.y) d->val = ++S->x->unnamed;
+        if (local) d->sc = c->sc->up;
+        if (!id.y) RCC_xordinal(S, d);
         if (local) {
             RCC_xdiscr(S, d);
-            d->sc = c->sc->up;
             if (fmemo) *RCC_xmemo(S, fmemo) = d;
             if (id.y) {
                 RCC_Scp *o = d->sc;
@@ -1225,6 +1226,8 @@ static int RCC_xinternal(RCC_State *S, RCC_Decl *d) {
         if (s->anon) r = 1;
         if (s->kind == RCC_S_CLASS) { r = RCC_xinternal(S, s->cls->d); break; }
         if (s->infn) { r = !RCC_xisweak(S, s->infn) || RCC_xinternal(S, s->infn); break; }
+        if (s->ofvar) { r = !RCC_xisweak(S, s->ofvar) || RCC_xinternal(S, s->ofvar); break; }
+        if (s->kind == RCC_S_NS && d->ns && d->ns->cls && d->ns->cls->lambda) r = 1; /* nothing gives it a name */
     }
     if (!r && d->targs) r = RCC_xlocalargs(S, d->targs, d->ntargs);
     d->intl = (uint8_t)(1 + r);

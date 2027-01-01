@@ -146,7 +146,7 @@ static RCC_Type *RCC_xenumspec(RCC_State *S) {
         d = RCC_xnewdecl(S, RCC_D_TYPEDEF, id.y, t);
         d->loc = loc;
         t->td = d;
-        if (!id.y) d->val = ++S->x->unnamed;
+        if (!id.y) RCC_xordinal(S, d);
         if (id.y) RCC_xdeclname1(S, d);
         if (S->x->c.local) d->ns = NULL;
         d->ns = RCC_xnewscope(S, RCC_S_ENUM, S->x->c.sc, id.y);
@@ -382,6 +382,7 @@ static RCC_Type *RCC_xdeclspec(RCC_State *S, RCC_Decl *a) {
             t = id.ty;
             continue;
         case RCC_T_ID: case RCC_T_SCOPE:
+            if (k == RCC_T_ID && sign && !t && !lng && !shrt && S->tok.u.id == S->x->y_int128) { t = RCC_xint128(S, 1); break; }
             if (t || sign || lng || shrt || (a && RCC_xisctor(S))) goto done;
             if ((p = RCC_xconauto(S)) != NULL) { /* C auto */
                 RCC_Type key;
@@ -413,7 +414,8 @@ static RCC_Type *RCC_xdeclspec(RCC_State *S, RCC_Decl *a) {
         RCC_next(S);
     }
 done:
-    if (sign || lng || shrt) {
+    if (sign && !lng && !shrt && t && RCC_xisint128(S, t)) t = RCC_xint128(S, sign == 1);
+    else if (sign || lng || shrt) {
         int b = t ? t->kind : RCC_INT;
         if (b == RCC_DOUBLE && lng == 1) b = RCC_LDOUBLE;
         else if (b == RCC_CHAR && sign && !lng && !shrt) b = sign == 1 ? RCC_SCHAR : RCC_UCHAR;
@@ -618,7 +620,7 @@ static int RCC_xisparams(RCC_State *S, const RCC_Id *id) {
                 ok = S->tok.k == ',' || S->tok.k == ')' || S->tok.k == '=' || S->tok.k == RCC_T_ELLIPSIS;
             }
             RCC_xsoftout(S, &s, 0);
-        } else RCC_xsoftout(S, &s, 1);
+        } else { RCC_xsoftout(S, &s, 1); ok = 0; }
     }
     RCC_xseek(S, p);
     S->x->la = la;
@@ -1070,7 +1072,7 @@ static void RCC_xaddthis(RCC_State *S, RCC_Decl *d, RCC_Cls *c) {
 
 /* Declares a function in scope sc, or finds its earlier declaration. */
 static RCC_Decl *RCC_xdeclfn(RCC_State *S, RCC_Scp *sc, RCC_Dcl *dc, RCC_Decl *a, int visible) {
-    RCC_Name *n = RCC_xentry(S, sc, dc->id.y, 1);
+    RCC_Name *n = RCC_xentry(S, sc, dc->id.y, 1), *h = NULL;
     RCC_Fl *f;
     RCC_Decl *d;
     RCC_Cls *c = sc->kind == RCC_S_CLASS ? sc->cls : NULL;
@@ -1089,9 +1091,20 @@ static RCC_Decl *RCC_xdeclfn(RCC_State *S, RCC_Scp *sc, RCC_Dcl *dc, RCC_Decl *a
             d = f->d;
             if (!d->tm && d->ty && !d->from && d->sc == sc && RCC_xsamesig(d->ty, dc->ty, 1) && RCC_xreqok(S, d) && (!pick || RCC_xconcmp(S, NULL, d, NULL, pick) > 0)) pick = d;
         }
-    for (f = n->fn; f; f = f->next) {
+    if (visible && !c && sc->fsc) { /* only a friend declaration has named it so far: from now on, lookup finds it */
+        h = RCC_xentry(S, sc->fsc, dc->id.y, 0);
+        for (f = h ? h->fn : NULL; f; f = f->next) {
+            d = f->d;
+            if (d->implicit != 2 || d->tm || !d->ty || d->from || d->sc != sc || !RCC_xsamesig(d->ty, dc->ty, 1) || ((d->reqtok || dc->req) && !RCC_xsamereq(d->reqtok, NULL, dc->req, NULL))) continue;
+            if (!pick || d->btok) pick = d;
+        }
+        if (pick) RCC_xaddname(S, sc, pick, dc->id.y);
+        pick = NULL;
+    }
+    /* A friend is also the one that another class has declared before. */
+    for (f = n->fn; f || (!visible && !c && !dc->req && !h && sc->fsc && (h = RCC_xentry(S, sc->fsc, dc->id.y, 0)) && (f = h->fn)); f = f->next) {
         d = f->d;
-        if (d->tm || !d->ty || d->from) continue;
+        if (d->tm || !d->ty || d->from || (h && !visible && (d->reqtok || d->sc != sc))) continue;
         if (c && d->sc != sc) continue;
         if (pick ? d != pick : (d->reqtok || dc->req) && !RCC_xsamereq(d->reqtok, NULL, dc->req, NULL)) continue;
         if (RCC_xsamesig(d->ty, dc->ty, 1) || (d->linkc && linkc && d->sc != sc)) {

@@ -290,7 +290,8 @@ static void RCC_xenter(RCC_State *S, RCC_Cx *save, RCC_Scp *sc, RCC_Tok *p) {
     c->npack = c->tpbase = 0;
     c->thisty = NULL;
     c->lam = NULL;
-    c->infn = NULL;
+    c->infn = c->ofvar = NULL;
+    c->ofmem = NULL;
     c->fr = NULL;
     S->level = 1;
     RCC_xbindscope(S, sc);

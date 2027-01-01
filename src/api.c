@@ -139,6 +139,15 @@ static int RCC_try(RCC_State *S, void (*fn)(RCC_State *, const char *, const cha
 
 static void RCC_dolib(RCC_State *S, const char *name, const char *unused) { (void)unused; RCC_loadlib(S, name); }
 
+/* One more directory where a program looks for shared libraries, or several with ':' between. */
+static void RCC_addrpath(RCC_State *S, const char *p, size_t n) {
+    size_t k = S->rpath ? strlen(S->rpath) + 1 : 0;
+    char *d = RCC_alloc(S, &S->perm, k + n + 1);
+    if (k) { memcpy(d, S->rpath, k - 1); d[k - 1] = ':'; }
+    memcpy(d + k, p, n);
+    S->rpath = d;
+}
+
 /* The linker options that make sense here: -Wl,name=value or -Wl,name,value. */
 static int RCC_linkopts(RCC_State *S, const char *o) {
     static const char *const names[] = {"-soname", "-rpath", "-dynamic-linker", "-e", "--entry", "-h", "-install_name"};
@@ -151,7 +160,7 @@ static int RCC_linkopts(RCC_State *S, const char *o) {
         if (i < 7 && o[n]) {
             v = o + n + 1;
             n = strcspn(v, ",");
-            *to[i] = RCC_strn(S, v, n);
+            if (i == 1) RCC_addrpath(S, v, n); else *to[i] = RCC_strn(S, v, n);
             o = v + n;
         } else {
             if (!strncmp(o, "-E", n) || !strncmp(o, "--export-dynamic", n)) S->rdynamic = 1;
@@ -340,11 +349,50 @@ static int RCC_writedeps(RCC_State *S, const char *path, const char *target, int
     return fclose(f);
 }
 
+/* Replaces the argument @FILE by the arguments in it, which spaces separate and quotes or \ keep together.
+   They live until the process ends. Returns the new list, or NULL if there is a file that cannot be read. */
+static char **RCC_atfiles(int *argc, char **argv) {
+    int i, n = 0, cap = *argc + 1;
+    char **v = malloc((size_t)cap * sizeof *v), **w, *s, *o;
+    for (i = 0; v && i < *argc; i++) {
+        FILE *f;
+        size_t len = 0, got, max = 0;
+        if (argv[i][0] != '@' || !i) { v[n++] = argv[i]; continue; }
+        if (!(f = fopen(argv[i] + 1, "rb"))) { fprintf(stderr, RCC_PROG ": cannot read '%s'\n", argv[i] + 1); free(v); return NULL; }
+        s = NULL;
+        do {
+            if (!(o = realloc(s, (max = max * 2 + 4096) + 1))) { free(s); free(v); fclose(f); return NULL; }
+            s = o;
+            len += got = fread(s + len, 1, max - len, f);
+        } while (got);
+        fclose(f);
+        s[len] = 0;
+        for (;;) {
+            int q = 0;
+            while (*s && strchr(" \t\r\n", *s)) s++;
+            if (!*s) break;
+            if (n + *argc - i >= cap) { if (!(w = realloc(v, (size_t)(cap *= 2) * sizeof *v))) { free(v); return NULL; } v = w; }
+            v[n++] = o = s;
+            for (; *s && (q || !strchr(" \t\r\n", *s)); s++) {
+                if (*s == q) q = 0;
+                else if (!q && (*s == '"' || *s == '\'')) q = *s;
+                else { if (*s == '\\' && s[1] && q != '\'') s++; *o++ = *s; }
+            }
+            if (*s) s++;
+            *o = 0;
+        }
+    }
+    if (v) v[*argc = n] = NULL;
+    return v;
+}
+
 int RCC_main(int argc, char **argv) {
     static const char *const joined[] = {"-I", "-D", "-U", "-L", "-l", "-framework", "-install_name"}; /* the value may be a separate argument */
     const char *out = NULL, *dep = NULL, *target = NULL;
     RCC_State *S = NULL;
-    int i, r = 0, mode = 0, md = 0, nsrc = 0, last = argc, pass;
+    int i, r = 0, mode = 0, md = 0, nsrc = 0, last, pass;
+    for (i = 1; i < argc && strcmp(argv[i], "-run"); i++) if (argv[i][0] == '@') { if (!(argv = RCC_atfiles(&argc, argv))) return 1; break; }
+    last = argc;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "-o") && i + 1 < argc) out = argv[++i];

@@ -597,7 +597,7 @@ static void RCC_macho_exe(RCC_State *S, const char *path) {
     int i, j, r, n[2] = {0, 0}, cnt[3], ncmd = 0, entry = 0, nex = 0, ord = 0;
     uint64_t base = S->shared ? 0 : (uint64_t)1 << 32, page = 16384, addr, data, fend = 0, link, at, hash = 14695981039346656037u;
     size_t uuid, hsize;
-    const char *id = path, *p;
+    const char *id = path, *p, *rp;
     RCC_Export *v;
     S->pie = 1;
     for (p = path; *p; p++) if (*p == '/') id = p + 1;
@@ -624,7 +624,7 @@ static void RCC_macho_exe(RCC_State *S, const char *path) {
         if (i == S->ndll) i = RCC_addlib(S, "/usr/lib/libSystem.B.dylib");
         S->dlls[i].used = 1;
     }
-    hsize = 32 + 5 * 72 + 400 + (S->rpath ? strlen(S->rpath) + 24 : 0) + strlen(S->soname ? S->soname : path) + 40;
+    hsize = 32 + 5 * 72 + 400 + (S->rpath ? strlen(S->rpath) * 24 + 24 : 0) + strlen(S->soname ? S->soname : path) + 40;
     for (i = 0; i < S->ndll; i++) if (S->dlls[i].used) { S->dlls[i].used = ++ord; hsize += strlen(S->dlls[i].name) + 40; }
     for (i = 1; i < S->nsec; i++) hsize += 80;
     addr = base + hsize;
@@ -688,7 +688,7 @@ static void RCC_macho_exe(RCC_State *S, const char *path) {
         ncmd++;
     }
     for (i = 0; i < S->ndll; i++) if (S->dlls[i].used) RCC_strcmd(S, &c, 0xc, S->dlls[i].name, &ncmd);
-    if (S->rpath) RCC_strcmd(S, &c, 0x8000001c, S->rpath, &ncmd);
+    for (rp = S->rpath; rp && *rp; rp += strcspn(rp, ":"), rp += *rp == ':') if (*rp != ':') RCC_strcmd(S, &c, 0x8000001c, RCC_strn(S, rp, strcspn(rp, ":")), &ncmd);
     RCC_machcmd(S, &c, 0x1d, 16);
     RCC_putint(S, &c, at, 4);
     RCC_putint(S, &c, RCC_signsize(at, id), 4);

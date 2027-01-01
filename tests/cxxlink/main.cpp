@@ -10,6 +10,7 @@ void vectors() {
     Acc c(D2{1, 2}); const Acc &r = c; p("acc", r.add(D2{3, 4}).sum);
 }
 }
+static auto same = [](int x) { return x + 2000; };
 int main() {
     Small s = small({1, 'a'}, 5); Pair p = pair({1, 2}, Empty(), 10); Mixed m = mixed({1.5, 3}, 2.0f); Two t = two({1, 2}, {3, 4}); Big b = big({{1, 2, 3, 4, 5}}, 10); NonTriv n = nontriv(NonTriv(1), NonTriv(2)), n2 = nontriv(n, n);
     printf("%d%c %ld %ld %g %d %g %g %ld %ld %d %d\n", s.a, s.b, p.a, p.b, m.d, m.i, t.x, t.y, b.v[0], b.v[4], n.i, n2.i);
@@ -24,5 +25,6 @@ int main() {
     First f; for (int i = 0; i < 4; i++) printf("%d %d %d ", use(pick(i), f), pick(i) ? (f.*pick(i))() : -1, pick(i) == &First::one); printf("%d\n", use(&First::one, f) + use(nullptr, f));
     Holder<int> h(3); int c = counter(); printf("%d %d %d\n", c, h.get(), libcount()); printf("%d %d %d\n", counter(), Holder<int>::n, shared);
     printf("%d %d %d %d\n", spec(), Spec<int>().f(), Spec<char>().f(), Spec<int>::s + Spec<char>::s);
+    { Local l; int a = l.one(), b = l.two(); printf("%d %d %d %d %d %s| %s\n", a, b, l.a, l.b, nested(4) + closure(2) + same(1), l.out.c_str(), locals().c_str()); }
     vec::vectors();
 }

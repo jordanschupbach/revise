@@ -6,7 +6,6 @@ static int RCC_gen(RCC_State *S, RCC_Node *n);
 static RCC_Adr RCC_genaddr(RCC_State *S, RCC_Node *n);
 static int RCC_link(RCC_State *S, RCC_Decl *d);
 static int RCC_global(RCC_State *S, const char *name);
-static int RCC_ldconst(RCC_State *S, long double f);
 
 static RCC_Adr RCC_adr(int v, int64_t off) {
     RCC_Adr a;
@@ -34,7 +33,7 @@ static int RCC_intext(RCC_State *S, int v, int mt) {
 
 static int RCC_tobool(RCC_State *S, int v) {
     RCC_Ins *i = RCC_I(v);
-    if (RCC_isfp(i->ty)) return RCC_bin(S, RCC_FNE, RCC_I32, v, RCC_leaf(S, RCC_FCONST, i->ty, 0, 0));
+    if (RCC_isfp(i->ty)) return RCC_bin(S, RCC_FNE, RCC_I32, v, RCC_fzero(S, i->ty));
     if (RCC_iscmp(i->op)) return v;
     if (i->op == RCC_SLOT || (i->op == RCC_ADDR && S->lsym[i->a].bind != RCC_WEAK)) return RCC_iconst(S, RCC_I32, 1);
     return RCC_bin(S, RCC_NE, RCC_I32, v, RCC_iconst(S, i->ty, 0));
@@ -381,7 +380,10 @@ static int RCC_try_inline(RCC_State *S, RCC_Decl *d, RCC_GArg *g, int n, RCC_Typ
 
 /* Is d this function of the C library, and not another one of that name? */
 static int RCC_isclib(RCC_State *S, RCC_Decl *d, const char *name) {
-    return !strcmp(d->name->name, name) && !(d->defined & 1) && !d->is_static && !strcmp(S->lsym[RCC_link(S, d)].name + (S->os == RCC_MACOS), name);
+    int k;
+    if (strcmp(d->name->name, name) || d->defined & 1 || d->is_static) return 0;
+    k = RCC_link(S, d); /* it may move S->lsym */
+    return !strcmp(S->lsym[k].name + (S->os == RCC_MACOS), name);
 }
 
 static int RCC_gencall(RCC_State *S, RCC_Node *n) {
@@ -578,7 +580,7 @@ static void RCC_gencond(RCC_State *S, RCC_Node *n, int t, int e) {
     m = RCC_gen(S, n);
     if (RCC_isfp(RCC_I(m)->ty)) {
         if (RCC_I(m)->ty == RCC_LD && S->arch == RCC_ARM64)
-            m = RCC_bin(S, RCC_NE, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, m, RCC_leaf(S, RCC_FCONST, RCC_LD, 0, 0)), RCC_iconst(S, RCC_I32, 0));
+            m = RCC_bin(S, RCC_NE, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, m, RCC_fzero(S, RCC_LD)), RCC_iconst(S, RCC_I32, 0));
         else m = RCC_tobool(S, m);
     }
     RCC_br(S, m, t, e);
@@ -658,7 +660,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
         v = RCC_gen(S, n->a);
         if (n->ty->kind == RCC_VOID || n->ty->kind >= RCC_ARRAY) return n->ty->kind == RCC_VOID ? 0 : v;
         if (n->ty->kind == RCC_BOOL && RCC_I(v)->ty == RCC_LD && S->arch == RCC_ARM64)
-            return RCC_bin(S, RCC_NE, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, v, RCC_leaf(S, RCC_FCONST, RCC_LD, 0, 0)), RCC_iconst(S, RCC_I32, 0));
+            return RCC_bin(S, RCC_NE, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, v, RCC_fzero(S, RCC_LD)), RCC_iconst(S, RCC_I32, 0));
         return RCC_convert(S, v, n->a->ty->kind >= RCC_ARRAY ? S->t_voidp : n->a->ty, n->ty);
     case RCC_N_ASSIGN:
         if (n->a->ty->quals & RCC_ATOMIC) {
@@ -699,7 +701,7 @@ static int RCC_gen(RCC_State *S, RCC_Node *n) {
     case RCC_N_LNOT:
         v = RCC_gen(S, n->a);
         if (RCC_I(v)->ty == RCC_LD && S->arch == RCC_ARM64)
-            return RCC_bin(S, RCC_EQ, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, v, RCC_leaf(S, RCC_FCONST, RCC_LD, 0, 0)), RCC_iconst(S, RCC_I32, 0));
+            return RCC_bin(S, RCC_EQ, RCC_I32, RCC_libcall(S, "__netf2", RCC_I32, v, RCC_fzero(S, RCC_LD)), RCC_iconst(S, RCC_I32, 0));
         return RCC_bin(S, RCC_EQ, RCC_I32, RCC_tobool(S, v), RCC_iconst(S, RCC_I32, 0));
     case RCC_N_COMMA: RCC_gen(S, n->a); return RCC_gen(S, n->b);
     case RCC_N_CPLX: {

@@ -57,6 +57,9 @@ static void RCC_xaddtags(RCC_Tags *t, const RCC_Tags *from) {
     int i;
     for (i = 0; from && i < from->n; i++) RCC_xaddtag(t, from->y[i]);
 }
+/* Is d declared in a function? */
+static int RCC_mgislocal(const RCC_Decl *d) { return d->sc && d->sc->kind == RCC_S_TPARM && d->sc->infn; }
+
 /* The attribute, before its '(' if there is one. */
 static void RCC_xtags(RCC_State *S, RCC_Decl *a) {
     RCC_Tok *p = RCC_POS(S), *e = p + (p->k == '(' ? p->len : 0);
@@ -140,6 +143,7 @@ static void RCC_mgunqual(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
 static void RCC_mgbare(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
     const char *n = d->name ? d->name->name : "";
     size_t i;
+    if (m->in && (d->sp == RCC_SP_CTOR || d->sp == RCC_SP_DTOR)) { RCC_mgs(S, m, d->sp == RCC_SP_CTOR ? "C4" : "D4"); return; } /* all variants */
     if (d->sp == RCC_SP_CTOR) { RCC_mgs(S, m, d->variant == 2 ? "C2" : "C1"); return; }
     if (d->sp == RCC_SP_DTOR) { RCC_mgs(S, m, d->variant == 2 ? "D2" : d->variant == 3 ? "D0" : "D1"); return; }
     if (d->sp == RCC_SP_CONV) { RCC_mgs(S, m, "cv"); RCC_mgtype(S, m, d->from ? d->from->d->ty->base : d->ty->base); return; }
@@ -178,6 +182,18 @@ static void RCC_mgbare(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
 }
 
 
+/* A closure outside of functions belongs to what it initializes: <name> M */
+static void RCC_mgowner(RCC_State *S, RCC_Mg *m, const RCC_Scp *s) {
+    const RCC_Decl *v = s ? s->ofvar : NULL;
+    if (s && s->ofmem) RCC_mgname(S, m, s->ofmem);
+    else if (v && v->name) {
+        if (v->is_static && !v->stat) RCC_mgs(S, m, "L");
+        RCC_mgunqual(S, m, v);
+        if (v->from) { RCC_mgargs(S, m, v->targs, v->ntargs); return; }
+    } else return;
+    RCC_mgs(S, m, "M");
+}
+
 static int RCC_mgabbr(RCC_State *S, const RCC_Decl *d, int full) { /* Sa, Ss, ... */
     const char *n;
     const RCC_Targ *a = d->targs;
@@ -196,14 +212,18 @@ static void RCC_mgtmplname(RCC_State *S, RCC_Mg *m, const RCC_Decl *d, const voi
     int c = RCC_mgabbr(S, d, 0);
     if (c) { char b[3] = {'S', 0, 0}; b[1] = (char)c; RCC_mgs(S, m, b); return; }
     if (RCC_mgsub(S, m, key)) return;
-    if (RCC_mgisstd(S, s)) RCC_mgs(S, m, "St");
-    else if (s && s->up && nested) RCC_mgprefix(S, m, s);
+    if (!RCC_mgislocal(d)) {
+        if (RCC_mgisstd(S, s)) RCC_mgs(S, m, "St");
+        else if (s && s->up && nested) RCC_mgprefix(S, m, s);
+        RCC_mgowner(S, m, d->sc);
+    }
     RCC_mgunqual(S, m, d);
     RCC_mgadd(m, key);
 }
 
 static int RCC_mgnested(RCC_State *S, const RCC_Decl *d) {
     const RCC_Scp *s = RCC_mgscope(d->sc);
+    if (d->sc && (d->sc->ofvar || d->sc->ofmem)) return 1;
     return s && s->up && !RCC_mgisstd(S, s);
 }
 
@@ -230,22 +250,38 @@ static void RCC_mgprefix(RCC_State *S, RCC_Mg *m, const RCC_Scp *s) {
 }
 
 /* Things declared in functions: Z <function> E <name> [<discriminator>] */
-static int RCC_mglocal(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
-    RCC_Decl *fn = d->sc && d->sc->infn ? d->sc->infn : NULL;
-    if (!fn || d->sc->kind != RCC_S_TPARM) return 0;
+static void RCC_mglocal(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
+    int in = m->in;
+    m->in = 1;
     RCC_mgs(S, m, "Z");
-    RCC_mgencoding(S, m, fn);
+    RCC_mgencoding(S, m, d->sc->infn);
     RCC_mgs(S, m, "E");
-    return 1;
+    m->in = in;
+}
+
+static void RCC_mgdiscr(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
+    if (d->vidx) RCC_mgs(S, m, d->vidx < 11 ? RCC_fmt(S, "_%d", d->vidx - 1) : RCC_fmt(S, "__%d_", d->vidx - 1));
+}
+
+/* The class declared in a function that d is, or that it is somewhere inside of. */
+static const RCC_Decl *RCC_mglocalof(const RCC_Decl *d) {
+    const RCC_Scp *s;
+    while (!RCC_mgislocal(d)) {
+        s = RCC_mgscope(d->sc);
+        if (!s || s->kind != RCC_S_CLASS) return NULL;
+        d = s->cls->d;
+    }
+    return d;
 }
 
 static void RCC_mgclassname(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
-    if (d->sc && d->sc->kind == RCC_S_TPARM && d->sc->infn) {
+    const RCC_Decl *lc = RCC_mglocalof(d);
+    if (lc) {
         if (RCC_mgsub(S, m, d->ty->uq)) return;
-        RCC_mglocal(S, m, d);
-        RCC_mgunqual(S, m, d);
-        if (d->vidx) RCC_mgs(S, m, d->vidx < 11 ? RCC_fmt(S, "_%d", d->vidx - 1) : RCC_fmt(S, "__%d_", d->vidx - 1));
-        RCC_mgadd(m, d->ty->uq);
+        RCC_mglocal(S, m, lc);
+        if (lc == d) { RCC_mgunqual(S, m, d); RCC_mgadd(m, d->ty->uq); }
+        else { RCC_mgs(S, m, "N"); RCC_mgclass(S, m, d, 1); RCC_mgs(S, m, "E"); }
+        RCC_mgdiscr(S, m, lc);
         return;
     }
     if (d->from && RCC_mgabbr(S, d, 1)) { RCC_mgclass(S, m, d, 1); return; }
@@ -299,6 +335,7 @@ static void RCC_mgtype(RCC_State *S, RCC_Mg *m, const RCC_Type *t) {
         return;
     }
     if (t->kind != RCC_DEPENDENT && t->xk && t->xk <= RCC_XK_NULLPTR) { RCC_mgs(S, m, xcodes[t->xk]); return; }
+    if (RCC_xisint128(S, t)) { RCC_mgs(S, m, t->td->targs->v ? "n" : "o"); return; }
     if (t->td && t->td->from && t->td->from->d->name == S->x->y_cplx) {
         if (RCC_mgsub(S, m, t)) return;
         RCC_mgs(S, m, "C");
@@ -482,30 +519,27 @@ static void RCC_mgencoding(RCC_State *S, RCC_Mg *m, const RCC_Decl *d) {
     const RCC_Type *ft = pat->ty;
     int fn = d->kind == RCC_D_FUNC, fq = fn ? d->ty->fq : 0;
     if (d->linkc && !d->from && !(s && s->kind == RCC_S_CLASS) && fn && d->name) { RCC_mgname(S, m, d->name); return; }
-    if (d->sc && d->sc->kind == RCC_S_TPARM && d->sc->infn && !d->meth) {
+    if (RCC_mgislocal(d) && !d->meth) {
         RCC_mglocal(S, m, d);
         RCC_mgunqual(S, m, d);
-        if (d->vidx) RCC_mgs(S, m, d->vidx < 11 ? RCC_fmt(S, "_%d", d->vidx - 1) : RCC_fmt(S, "__%d_", d->vidx - 1));
+        RCC_mgdiscr(S, m, d);
         return;
     }
     if (!fn && s && !s->up && d->name && !d->from) { RCC_mgunqual(S, m, d); return; }
     if (!fn && d->from) pat = d->from->d;
     if (s && s->up && !RCC_mgisstd(S, s)) {
-        const RCC_Decl *lc = s->kind == RCC_S_CLASS ? s->cls->d : NULL;
-        while (lc && RCC_mgscope(lc->sc) && RCC_mgscope(lc->sc)->kind == RCC_S_CLASS) lc = RCC_mgscope(lc->sc)->cls->d;
-        if (lc && lc->sc && lc->sc->kind == RCC_S_TPARM && lc->sc->infn) { /* a member of a local class */
-            RCC_mglocal(S, m, lc);
-        }
+        const RCC_Decl *lc = s->kind == RCC_S_CLASS ? RCC_mglocalof(s->cls->d) : NULL;
+        if (lc) RCC_mglocal(S, m, lc); /* a member of a local class */
         RCC_mgs(S, m, d->xobj ? "NH" : "N");
         if (fq & RCC_VOLATILE) RCC_mgs(S, m, "V");
         if (fq & RCC_CONST) RCC_mgs(S, m, "K");
         if (fq & 4) RCC_mgs(S, m, "R");
         if (fq & 8) RCC_mgs(S, m, "O");
-        if (lc && lc->sc && lc->sc->kind == RCC_S_TPARM && lc->sc->infn && lc == s->cls->d) RCC_mgunqual(S, m, lc);
-        else RCC_mgprefix(S, m, s);
+        RCC_mgprefix(S, m, s);
         RCC_mgunqual(S, m, d);
         if (d->from) { RCC_mgadd(m, pat); RCC_mgargs(S, m, d->targs, d->ntargs); }
         RCC_mgs(S, m, "E");
+        if (lc) RCC_mgdiscr(S, m, lc);
     } else {
         if (RCC_mgisstd(S, s)) RCC_mgs(S, m, "St");
         RCC_mgunqual(S, m, d);
@@ -523,6 +557,30 @@ static char *RCC_mgdone(RCC_State *S, RCC_Mg *m) {
     free(m->b.p);
     return r;
 }
+
+/* Numbers a closure or a class without a name. All files must agree on it, so
+   it counts what looks the same in one function, variable or class. */
+static void RCC_xordinal(RCC_State *S, RCC_Decl *d) {
+    const RCC_Scp *s = RCC_mgscope(d->sc), *o = d->sc;
+    const void *in = !o ? NULL : o->infn ? (void *)o->infn : o->ofvar ? (void *)o->ofvar : s && s->kind == RCC_S_CLASS ? s : NULL;
+    RCC_Mg m;
+    RCC_Name *n;
+    int at = 0;
+    if (!in) { d->val = ++S->x->unnamed; return; }
+    d->val = 0;
+    memset(&m, 0, sizeof m);
+    if (o->ofmem) RCC_mgname(S, &m, o->ofmem);
+    else if (in == s && d->ns && d->ns->cls && d->ns->cls->lambda) { /* made when something needs it, in any order */
+        RCC_File *f;
+        at = RCC_line_at(S, d->loc, &f) * 1000;
+        RCC_mgs(S, &m, RCC_fmt(S, "%d", at));
+    }
+    RCC_mgbare(S, &m, d);
+    n = RCC_xentry(S, (const RCC_Scp *)in, RCC_intern(S, RCC_mgdone(S, &m)), 1); /* not a scope, just a key */
+    d->val = n->d ? n->d->val + 1 : at;
+    n->d = d;
+}
+
 
 /* The link name of a function or variable, without the underscore of macOS. */
 static const char *RCC_xmangle(RCC_State *S, RCC_Decl *d) {

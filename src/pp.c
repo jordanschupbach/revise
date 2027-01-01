@@ -1565,6 +1565,8 @@ static const char RCC_predef[] =
     "#define __GNUC__ 4\n#define __GNUC_PATCHLEVEL__ 1\n"
     "#define __CHAR_BIT__ 8\n#define __SCHAR_MAX__ 127\n#define __SHRT_MAX__ 32767\n"
     "#define __INTMAX_MAX__ 9223372036854775807L\n#define __UINTMAX_MAX__ 18446744073709551615UL\n#define __INT_MAX__ 2147483647\n#define __LONG_LONG_MAX__ 9223372036854775807LL\n"
+    "#define __INT8_MAX__ 127\n#define __INT16_MAX__ 32767\n#define __INT32_MAX__ 2147483647\n"
+    "#define __UINT8_MAX__ 255\n#define __UINT16_MAX__ 65535\n#define __UINT32_MAX__ 4294967295U\n"
     "#define __SIZEOF_SHORT__ 2\n#define __SIZEOF_INT__ 4\n#define __SIZEOF_LONG_LONG__ 8\n"
     "#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_SIZE_T__ 8\n#define __SIZEOF_PTRDIFF_T__ 8\n"
     "#define __SIZEOF_FLOAT__ 4\n#define __SIZEOF_DOUBLE__ 8\n"
@@ -1756,8 +1758,10 @@ static void RCC_target_defs(RCC_State *S, RCC_Buf *b) {
                          "#define __PTRDIFF_TYPE__ long int\n#define __INTPTR_TYPE__ long int\n#define __UINTPTR_TYPE__ long unsigned int\n"
                        : "#define __LONG_MAX__ 2147483647L\n#define __SIZEOF_LONG__ 4\n#define __LONG_WIDTH__ 32\n#define __SIZE_TYPE__ long long unsigned int\n"
                          "#define __PTRDIFF_TYPE__ long long int\n#define __INTPTR_TYPE__ long long int\n#define __UINTPTR_TYPE__ long long unsigned int\n");
-    RCC_puts(S, b, l64 && S->os == RCC_LINUX ? "#define __INT64_TYPE__ long int\n#define __UINT64_TYPE__ long unsigned int\n#define __INTMAX_TYPE__ long int\n#define __UINTMAX_TYPE__ long unsigned int\n#define __INT64_C(c) c##L\n#define __UINT64_C(c) c##UL\n"
-                                             : "#define __INT64_TYPE__ long long int\n#define __UINT64_TYPE__ long long unsigned int\n");
+    RCC_puts(S, b, l64 && S->os == RCC_LINUX ? "#define __INT64_TYPE__ long int\n#define __UINT64_TYPE__ long unsigned int\n#define __INTMAX_TYPE__ long int\n#define __UINTMAX_TYPE__ long unsigned int\n#define __INT64_C(c) c##L\n#define __UINT64_C(c) c##UL\n#define __INT64_MAX__ 9223372036854775807L\n#define __UINT64_MAX__ 18446744073709551615UL\n"
+                                             : "#define __INT64_TYPE__ long long int\n#define __UINT64_TYPE__ long long unsigned int\n#define __INT64_MAX__ 9223372036854775807LL\n#define __UINT64_MAX__ 18446744073709551615ULL\n");
+    RCC_puts(S, b, l64 ? "#define __SIZE_MAX__ 18446744073709551615UL\n#define __PTRDIFF_MAX__ 9223372036854775807L\n#define __INTPTR_MAX__ 9223372036854775807L\n#define __UINTPTR_MAX__ 18446744073709551615UL\n"
+                       : "#define __SIZE_MAX__ 18446744073709551615ULL\n#define __PTRDIFF_MAX__ 9223372036854775807LL\n#define __INTPTR_MAX__ 9223372036854775807LL\n#define __UINTPTR_MAX__ 18446744073709551615ULL\n");
     if (S->os == RCC_MACOS) RCC_puts(S, b, "#define __INTMAX_TYPE__ long int\n#define __UINTMAX_TYPE__ long unsigned int\n");
     if (S->os == RCC_WINDOWS) RCC_puts(S, b, "#define __INTMAX_TYPE__ long long int\n#define __UINTMAX_TYPE__ long long unsigned int\n#define __WCHAR_TYPE__ unsigned short\n#define __WINT_TYPE__ unsigned short\n#define __SIZEOF_WCHAR_T__ 2\n");
     else RCC_puts(S, b, S->unsigned_char ? "#define __WCHAR_TYPE__ unsigned int\n#define __WINT_TYPE__ unsigned int\n#define __SIZEOF_WCHAR_T__ 4\n"

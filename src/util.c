@@ -253,9 +253,15 @@ static void RCC_error(RCC_State *S, uint32_t loc, const char *fmt, ...) {
     abort();
 }
 
+/* Is this in a system header, or from a macro of one? */
+static int RCC_insys(RCC_State *S, uint32_t loc) {
+    RCC_File *f = RCC_file_at(S, loc);
+    return !f || f->sys || (S->tok.fl & RCC_F_SYS && S->tok.loc == loc);
+}
+
 static void RCC_warn(RCC_State *S, uint32_t loc, const char *fmt, ...) {
     va_list ap;
-    if (S->nowarn) return;
+    if (S->nowarn || (loc && RCC_insys(S, loc))) return; /* others wrote the system's headers */
     va_start(ap, fmt);
     RCC_report(S, loc, S->werror ? "error" : "warning", fmt, ap);
     va_end(ap);
@@ -267,12 +273,6 @@ static void RCC_pututf8(RCC_State *S, RCC_Buf *b, uint32_t c) {
     int n = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
     RCC_putint(S, b, n ? ((0xf0u << (3 - n)) & 0xff) | c >> 6 * n : c, 1);
     while (n--) RCC_putint(S, b, 0x80 | (c >> 6 * n & 63), 1);
-}
-
-/* Is this in a system header, or from a macro of one? */
-static int RCC_insys(RCC_State *S, uint32_t loc) {
-    RCC_File *f = RCC_file_at(S, loc);
-    return !f || f->sys || (S->tok.fl & RCC_F_SYS && S->tok.loc == loc);
 }
 
 /* Refuses what version c of C, or cxx of C++, introduced if an older one is in

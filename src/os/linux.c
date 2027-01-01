@@ -278,12 +278,18 @@ static void RCC_loadso(RCC_State *S, const char *path, char *d, size_t n) {
     l->size = n;
 }
 
-/* Looks a name up in a library's GNU hash table. Returns its dynamic symbol
-   entry, or NULL. */
+static uint32_t RCC_elfhash(const char *s) {
+    uint32_t h = 0, g;
+    for (; *s; s++) { h = (h << 4) + (uint8_t)*s; g = h & 0xf0000000; h ^= g >> 24; h &= ~g; }
+    return h;
+}
+
+/* Looks a name up in a library's hash table, GNU's or the older one, which is all
+   that our own libraries have. Returns its dynamic symbol entry, or NULL. */
 static const char *RCC_solookup(RCC_State *S, RCC_Lib *l, const char *name, int *ver) {
     RCC_Elf e;
     int gh, ds;
-    const char *t, *bucket, *chain, *syms, *str, *bloom;
+    const char *t, *bucket, *chain, *syms, *str, *bloom, *link = NULL;
     uint32_t h = 5381, nb, first, nbl, sh, i, x;
     const uint8_t *c;
     RCC_elfopen(S, &e, l->path, l->data, l->size);
@@ -312,8 +318,16 @@ static const char *RCC_solookup(RCC_State *S, RCC_Lib *l, const char *name, int 
         first = 1;
         i = 1;
         chain = NULL;
+        if ((gh = RCC_findshdr(&e, 5)) != 0) { /* SHT_HASH */
+            t = l->data + RCC_SHF(&e, gh, RCC_O_OFF, 8);
+            nb = (uint32_t)RCC_rd(t, 4);
+            if (!nb) return NULL;
+            link = t + 8 + nb * 4;
+            i = (uint32_t)RCC_rd(t + 8 + RCC_elfhash(name) % nb * 4, 4);
+        }
     }
-    for (;; i++) {
+    for (;; i = link ? (uint32_t)RCC_rd(link + i * 4, 4) : i + 1) {
+        if (link && !i) return NULL;
         if (!chain && i >= RCC_SHF(&e, ds, RCC_O_SIZE, 8) / 24) return NULL;
         x = chain ? (uint32_t)RCC_rd(chain + (i - first) * 4, 4) : h;
         if ((x | 1) == (h | 1) && !strcmp(str + RCC_rd(syms + i * 24, 4), name) && RCC_rd(syms + i * 24 + 6, 2)) {
@@ -401,12 +415,6 @@ static void RCC_loadscript(RCC_State *S, const char *path, const char *p) {
 /* ---- executables and shared libraries ---- */
 
 typedef struct { RCC_Buf dynsym, dynstr, hash, ver, need; int n, nneed; } RCC_DynTab;
-
-static uint32_t RCC_elfhash(const char *s) {
-    uint32_t h = 0, g;
-    for (; *s; s++) { h = (h << 4) + (uint8_t)*s; g = h & 0xf0000000; h ^= g >> 24; h &= ~g; }
-    return h;
-}
 
 /* Collects the version requirements for one library. */
 static void RCC_verneed(RCC_State *S, RCC_DynTab *t, int lib, int *next) {
@@ -658,7 +666,7 @@ static void RCC_elf_exe(RCC_State *S, const char *path) {
             int sy = 0;
             if ((d->kind == RCC_DR_IREL) != r) continue;
             nrela++;
-            if (d->kind == RCC_DR_SYM || d->kind == RCC_DR_GOT || d->kind == RCC_DR_COPY || (d->kind == RCC_DR_TPOFF && RCC_isdyn(y))) { sy = y->dyn; v = (uint64_t)d->add; }
+            if (d->kind == RCC_DR_SYM || d->kind == RCC_DR_GOT || d->kind == RCC_DR_COPY || (d->kind == RCC_DR_TPOFF && (RCC_isdyn(y) || RCC_canreplace(S, y)))) { sy = y->dyn; v = (uint64_t)d->add; }
             else if (d->kind == RCC_DR_TPOFF) v -= tlsaddr;
             RCC_wr(p, S->sec[d->sec].addr + d->off, 8);
             RCC_wr(p + 8, (S->arch == RCC_X64 ? x64 : arm)[d->kind] | (uint64_t)sy << 32, 8);

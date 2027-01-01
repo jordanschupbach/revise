@@ -1074,7 +1074,7 @@ static void RCC_x64ins(RCC_State *S, int v, int next) {
         RCC_xrm(S, (i->imm == RCC_AT_CAS ? 0x0fb0 : i->imm == RCC_AT_ADD ? 0x0fc0 : 0x86) + !p, i->mt == RCC_I64, r, &m, 0, p);
         if (S->loc[v] != RCC_NOLOC) RCC_done(S, v, RCC_RAX);
         return;
-    case RCC_FENCE: if (!i->imm) { RCC_BYTE(0x0f); RCC_BYTE(0xae); RCC_BYTE(0xf0); } return;
+    case RCC_FENCE: if (!i->imm) { RCC_BYTE(0x0f); RCC_BYTE(0xae); RCC_BYTE(0xf0); } else if (i->imm == 2) { RCC_BYTE(0xf3); RCC_BYTE(0x90); } return;
     case RCC_RET: {
         RCC_Mv mv[4];
         int n = 0;

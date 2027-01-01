@@ -67,5 +67,27 @@ t "ignore does not report it" test "$(cat out)" = end
 t "quick_enforce" runs 1 x -fcontract-evaluation-semantic=quick_enforce
 t "quick_enforce does not report it" lacks "contract violation"
 t "an unknown semantic" no 'int x;' -std=c++26 -fcontract-evaluation-semantic=maybe
+# shared libraries: thread_local variables that they share with the program,
+# several directories to look for them in, and arguments from a file
+if [ "$(uname)" = Linux ]; then
+    mkdir -p d1 d2
+    cat > tls.h <<'END'
+#include <string>
+inline thread_local std::string s; inline thread_local int n = 5; extern int data;
+void set(); bool see(int);
+END
+    printf '#include "tls.h"\nint data = 4;\nvoid set() { n = 9; s = "lib"; }\nbool see(int i) { return n == i && s == "main"; }\n' > l1.cpp
+    printf 'int other() { return 3; }\n' > l2.cpp
+    printf '#include "tls.h"\nint other();\nint main() { set(); if (n != 9 || s != "lib") return 1; n = 2; s = "main"; return see(2) && other() + data == 7 ? 0 : 2; }\n' > m.cpp
+    printf -- '-L"d1" -l1\n-Ld2 -l2 -Wl,-rpath,%s\n-Wl,-rpath,%s' "$PWD/d1" "$PWD/d2" > args
+    t "a shared library" "$rxx" -shared -fPIC l1.cpp -o d1/lib1.so
+    t "another one" "$rxx" -shared -fPIC l2.cpp -o d2/lib2.so
+    t "arguments from a file" "$rxx" m.cpp @args -o m.exe
+    t "shared thread_local variables" ./m.exe
+    if command -v g++ > /dev/null; then
+        t "g++ links to them" g++ -std=c++17 m.cpp @args -o m.exe
+        t "and shares the variables" ./m.exe
+    fi
+fi
 echo "cxxdriver: $n passed"
 exit $fail

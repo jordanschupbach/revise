@@ -305,6 +305,7 @@ static void RCC_xscpname(RCC_State *S, RCC_Buf *b, const RCC_Scp *s) {
 
 static void RCC_xdeclname(RCC_State *S, RCC_Buf *b, const RCC_Decl *d) {
     if (d->from && d->from->d->name == S->x->y_cplx) { RCC_puts(S, b, "__complex__ "); RCC_xtyname(S, b, d->targs->ty); return; }
+    if (d->from && d->from->d->name == S->x->y_wide && d->ty && RCC_xisclass(d->ty)) { RCC_puts(S, b, d->targs->v ? "__int128" : "unsigned __int128"); return; }
     RCC_xscpname(S, b, d->sc);
     if (d->sp == RCC_SP_DTOR) RCC_puts(S, b, "~");
     if ((d->sp == RCC_SP_DTOR || d->sp == RCC_SP_CTOR) && d->sc && d->sc->cls) RCC_puts(S, b, d->sc->cls->d && d->sc->cls->d->name ? d->sc->cls->d->name->name : "(unnamed)");

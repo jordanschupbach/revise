@@ -34,3 +34,6 @@ S4 v10(int n, S4 a, long long b, S4 c) { return a * short(n) + c * short(b); }
 Pair v11(Pair p, One o) { p.a[1] += o.v[2]; p.b[0] -= o.v[3]; return p; }
 float v12(int n, ...) { va_list ap; float r = 0; va_start(ap, n); for (int i = 0; i < n; i++) { F4 v = va_arg(ap, F4); double d = va_arg(ap, double); Dots o = va_arg(ap, Dots); r = r * 2 + v[0] + v[3] * float(d) + second(o); } va_end(ap); return r; }
 }
+static int before() { return Local().run([](int x) { return x - 1; }, 0); } // main.cpp has no such closure
+static auto same = [](int x) { return x + 1000; };
+std::string locals() { Local l; std::string s = std::to_string(before() + l.two()) + " " + std::to_string(l.b) + " " + std::to_string(nested(3)) + " " + std::to_string(closure(1) + same(1)); return s + " " + l.out; }

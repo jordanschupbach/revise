@@ -319,7 +319,7 @@ enum {
     RCC_PHI, RCC_LOAD,
     /* operations with side effects */
     RCC_PARAM, RCC_STORE, RCC_MCOPY, RCC_MZERO, RCC_CALL, RCC_ALLOCA, RCC_GETSP, RCC_SETSP,
-    RCC_TRAP, RCC_FENCE, RCC_ATOM /* imm: RCC_AT_..; a address, b value, c what a CAS expects */,
+    RCC_TRAP, RCC_FENCE /* imm: 1 no instruction, 2 a pause in a loop that waits */, RCC_ATOM /* imm: RCC_AT_..; a address, b value, c what a CAS expects */,
     /* terminators */
     RCC_JMP, RCC_BR, RCC_SWITCH, RCC_IGOTO, RCC_INVOKE /* C++: a jump; if the call before it throws, succ[1] */, RCC_RET
 };

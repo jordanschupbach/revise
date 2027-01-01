@@ -679,7 +679,7 @@ static RCC_Node *RCC_xbuiltin(RCC_State *S, int id, uint32_t loc) {
     c = b ? b->next : NULL;
     if (a) a->next = NULL;
     if (b) b->next = NULL;
-    if (!a && id != RCC_B_unreachable && id != RCC_B_trap && !(id >= RCC_B_inf && id <= RCC_B_infl)) RCC_error(S, loc, "too few arguments");
+    if (!a && id != RCC_B_unreachable && id != RCC_B_trap && id != RCC_B_pause && !(id >= RCC_B_inf && id <= RCC_B_infl)) RCC_error(S, loc, "too few arguments");
     switch (id) {
     case RCC_B_va_start: return RCC_node(S, RCC_N_VASTART, RCC_VOID_T(S), RCC_vaptr(S, a), NULL);
     case RCC_B_va_end: return RCC_node(S, RCC_N_CAST, RCC_VOID_T(S), RCC_vaptr(S, a), NULL);
@@ -691,7 +691,7 @@ static RCC_Node *RCC_xbuiltin(RCC_State *S, int id, uint32_t loc) {
     case RCC_B_object_size: return RCC_num(S, S->t_size, -1);
     case RCC_B_inf: case RCC_B_inff: case RCC_B_infl: { double z = 0; return RCC_flt(S, &S->types[id == RCC_B_inf ? RCC_DOUBLE : id == RCC_B_inff ? RCC_FLOAT : RCC_LDOUBLE], 1 / z); }
     case RCC_B_nan: case RCC_B_nanf: case RCC_B_nanl: { double z = 0; return RCC_flt(S, &S->types[id == RCC_B_nan ? RCC_DOUBLE : id == RCC_B_nanf ? RCC_FLOAT : RCC_LDOUBLE], -(z / z)); }
-    case RCC_B_unreachable: case RCC_B_trap: return RCC_xbn(S, id, NULL, RCC_VOID_T(S));
+    case RCC_B_unreachable: case RCC_B_trap: case RCC_B_pause: return RCC_xbn(S, id, NULL, RCC_VOID_T(S));
     case RCC_B_frame_address: case RCC_B_return_address: return RCC_xbn(S, id, NULL, S->t_voidp);
     case RCC_B_complex:
         if (!b || !RCC_isarith(a->ty) || !RCC_isarith(b->ty)) RCC_error(S, loc, "__builtin_complex takes two numbers");
@@ -713,9 +713,9 @@ static RCC_Node *RCC_xbuiltin(RCC_State *S, int id, uint32_t loc) {
     }
     }
     a = RCC_xrval(S, a);
-    if (RCC_xisclass(a->ty)) a = RCC_xtoscalar(S, a, 0);
+    if (RCC_xisclass(a->ty)) a = RCC_xoffs(S, RCC_xtoscalar(S, a, 0));
     t = id >= RCC_B_abs && id <= RCC_B_llabs ? &S->types[id == RCC_B_abs ? RCC_INT : id == RCC_B_labs ? RCC_LONG : RCC_LLONG]
-        : id == RCC_B_bswap64 || id == RCC_B_clzll || id == RCC_B_ctzll || id == RCC_B_popcountll ? &S->types[RCC_ULLONG]
+        : id == RCC_B_bswap64 || id == RCC_B_clzll || id == RCC_B_ctzll || id == RCC_B_popcountll || id == RCC_B_parityll ? &S->types[RCC_ULLONG]
         : id >= RCC_B_isnan ? (RCC_isflo(a->ty) ? a->ty->uq : &S->types[RCC_DOUBLE]) : &S->types[RCC_UINT];
     n = RCC_xbn(S, id, RCC_cast(S, a, t), NULL);
     if (id == RCC_B_bswap16) n->ty = &S->types[RCC_USHORT];
@@ -731,8 +731,15 @@ static RCC_Type *RCC_xcomplex(RCC_State *S, RCC_Type *t) {
     RCC_Targ *a = RCC_alloc(S, &S->perm, sizeof *a);
     a->k = RCC_A_TYPE;
     a->ty = t->uq;
-    return RCC_xspecialize(S, RCC_xentry(S, S->x->glob, S->x->y_cplx, 0)->tag, a, 1, S->tok.loc);
+    t = RCC_xspecialize(S, RCC_xentry(S, S->x->glob, S->x->y_cplx, 0)->tag, a, 1, S->tok.loc);
+    t->cplx = 1; /* for how functions return it */
+    return t;
 }
+
+/* 128-bit integers, which unit.c declares as a template */
+static int RCC_xisint128(RCC_State *S, const RCC_Type *t) { return RCC_xisclass(t) && t->td && t->td->from && t->td->from->d->name == S->x->y_wide; }
+
+static RCC_Type *RCC_xint128(RCC_State *S, int sign) { return RCC_xentry(S, S->x->glob, sign ? S->x->y_int128 : S->x->y_uint128, 0)->d->ty; }
 
 /* __real__ x (im = 0) and __imag__ x */
 static RCC_Node *RCC_xcplxpart(RCC_State *S, RCC_Node *n, int im, uint32_t loc) {
@@ -764,7 +771,6 @@ static RCC_Decl *RCC_xcplxfn(RCC_State *S, const char *y) {
     f[0].bitw = f[1].bitw = -1;
     if (!strncmp(y, "cpow", 4)) f[0].next = &f[1];
     d = RCC_xnewdecl(S, RCC_D_FUNC, RCC_intern(S, y), RCC_xfunc(S, !strncmp(y, "cabs", 4) || !strncmp(y, "carg", 4) || !strncmp(y, "creal", 5) || !strncmp(y, "cimag", 5) ? t : z, f, 0, 0, 1));
-    if (k == RCC_LDOUBLE && d->ty->base == z) RCC_error(S, S->tok.loc, "functions that return _Complex long double are not supported");
     d->sc = S->x->abi;
     d->linkc = 1;
     return d;

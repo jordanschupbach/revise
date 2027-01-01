@@ -186,6 +186,7 @@ static void RCC_xinline(RCC_State *S, int v, RCC_Decl *d) {
                     int off = 0, mt = call.ty, t = slot;
                     if (call.imm) {
                         for (a = S->f->arg + call.b + call.c; a->reg != -1 && a->reg != r.reg; a++) {} /* -2: st(0) */
+                        if (r.reg == -2) a += i; /* or st(1), for a complex number */
                         if (a->reg == -1) continue;
                         off = a->off; mt = a->ty; t = (int)call.imm - 1;
                     }
