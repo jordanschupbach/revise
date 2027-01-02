@@ -423,9 +423,9 @@ static int RCC_a64vop(int k, int mt) {
     static const struct { uint8_t lanes; uint32_t op; } ops[] = { /* lanes: a bit for each of I8, I16, I32, I64 */
         {15, 0x4e208400}, {15, 0x6e208400}, {7, 0x4e209c00}, {0, 0}, {8, 0x4e201c00}, {8, 0x4ea01c00}, {8, 0x6e201c00}, {8, 0x4e601c00}, /* ADD to ANDN */
         {15, 0x6e208c00}, {15, 0x4e203400}, {0, 0}, {8, 0x2ea0c000}, {15, 0x4f005400}, {15, 0x6f000400}, {15, 0x4f000400}, {0, 0}, {0, 0}, /* EQ to BSHR */
-        {15, 0x4e000c00}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {4, 0x4e21d800}, {0, 0}}; /* SPLAT to MASK */
+        {15, 0x4e000c00}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {4, 0x4e21d800}, {0, 0}, {0, 0}}; /* SPLAT to MASK */
     static const uint32_t fp[] = {0x4e20d400, 0x4ea0d400, 0x6e20dc00, 0x6e20fc00, 0, 0, 0, 0, 0x4e20e400, 0x6ea0e400, 0x6e20e400, 0, 0, 0, 0, 0, 0,
-                                  0x4e000400, 0x5e000400, 0x6e000400, 0, 0, 0, 0x4ea1b800, 0};
+                                  0x4e000400, 0x5e000400, 0x6e000400, 0, 0, 0, 0x4ea1b800, 0x6ea1f800, 0};
     if (RCC_isfp(mt)) return (int)(mt == RCC_F64 && k != RCC_V_INS && k != RCC_V_LANE && k != RCC_V_SPLAT && fp[k] ? k == RCC_V_CVT ? 0 : fp[k] | 1u << 22 : fp[k]);
     return ops[k].lanes >> mt / 2 & 1 ? (int)ops[k].op : 0;
 }
@@ -442,7 +442,7 @@ static void RCC_a64vec(RCC_State *S, int v, int d) {
     }
     x = RCC_src(S, i->a, 63);
     if (k == RCC_V_LANE) RCC_a3(S, op, 0, d, x, (2 * n + 1) << lg);
-    else if (k == RCC_V_CVT) RCC_a3(S, op, 0, d, x, 0);
+    else if (k == RCC_V_CVT || k == RCC_V_SQRT) RCC_a3(S, op, 0, d, x, 0);
     else if (k == RCC_V_INS) {
         y = RCC_src(S, i->b, 62);
         if (y == d) { RCC_a64mov(S, RCC_V128, 62, y); y = 62; }

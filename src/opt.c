@@ -344,9 +344,11 @@ static void RCC_pinslot(RCC_State *S, int *p) { if (RCC_I(*p)->op == RCC_SLOT) S
 typedef struct { int64_t off; int mt; } RCC_Piece;
 
 /* Lists the variables in the bytes from off to off + size of a slot; with fill,
-   also what is between them. Returns their number, or -1 if there are too many. */
-static int RCC_pieces(RCC_State *S, int slot, int64_t off, int64_t size, int fill, RCC_Piece *p) {
-    static const uint8_t mts[] = {0, RCC_U8, RCC_U16, 0, RCC_I32, 0, 0, 0, RCC_I64};
+   also what is between them, with wide in pieces of 16 bytes: reading what was
+   only just written in two halves as a whole is slow. Returns their number, or
+   -1 if there are too many. */
+static int RCC_pieces(RCC_State *S, int slot, int64_t off, int64_t size, int fill, int wide, RCC_Piece *p) {
+    static const uint8_t mts[] = {0, RCC_U8, RCC_U16, 0, RCC_I32, 0, 0, 0, RCC_I64, 0, 0, 0, 0, 0, 0, 0, RCC_V128};
     int64_t o, e, end = off + size;
     int n = 0, i;
     for (o = off; o < end; o = e) {
@@ -361,7 +363,7 @@ static int RCC_pieces(RCC_State *S, int slot, int64_t off, int64_t size, int fil
             p[n].mt = e - o != x->size || (x->size < 4 && !RCC_isfp(x->ty)) ? mts[e - o] : x->ty;
         } else {
             if (!fill) break;
-            for (i = 8; o % i || o + i > (x ? x->off : end); i /= 2) {}
+            for (i = wide ? 16 : 8; o % i || o + i > (x ? x->off : end); i /= 2) {}
             e = o + i;
             p[n].mt = mts[i];
         }
@@ -407,7 +409,7 @@ static void RCC_findvars(RCC_State *S, RCC_Func *f) {
                 const RCC_Ins *x = a[j], *y = a[!j];
                 int other = y->op == RCC_SLOT && f->slot[y->a].var >= 0;
                 if (x->op != RCC_SLOT || f->slot[x->a].var < 0) continue;
-                k = q->imm > 256 ? -1 : RCC_pieces(S, x->a, x->imm, q->imm, !other, p);
+                k = q->imm > 256 ? -1 : RCC_pieces(S, x->a, x->imm, q->imm, !other, q->op == RCC_MCOPY && q->fl & RCC_WIDE, p);
                 if (k < 0 || k > 16) { f->slot[x->a].var = -1; S->varchg = 1; continue; }
                 if (other) x = y;
                 while (k-- && f->slot[x->a].var >= 0) RCC_varat(S, x->a, x->imm + p[k].off, p[k].mt, 1);
@@ -658,7 +660,7 @@ static void RCC_mem2reg(RCC_State *S, RCC_Func *f, int plain) {
                 if (k && f->slot[k].var < 0) k = 0;
                 if (s && f->slot[s].var < 0) s = 0;
                 if (k || s || t.imm <= (t.op == RCC_MCOPY ? 64 : 32)) {
-                    n = RCC_pieces(S, k ? k : s, k ? RCC_I(t.a)->imm : s ? RCC_I(t.b)->imm : 0, t.imm, !k && !s, p);
+                    n = RCC_pieces(S, k ? k : s, k ? RCC_I(t.a)->imm : s ? RCC_I(t.b)->imm : 0, t.imm, !k && !s, t.op == RCC_MCOPY && t.fl & RCC_WIDE, p);
                     for (k = 0; k < n; k++) {
                         int ty = RCC_valty(p[k].mt);
                         if (t.op == RCC_MCOPY) x = RCC_getvar(S, t.b, p[k].off, p[k].mt, ty);

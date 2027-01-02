@@ -191,6 +191,58 @@ void shuffles() {
     std::printf("pieces: %016llx\n", hash);
 }
 
+// square roots
+template <class V> __attribute__((noinline)) V root(V v) {
+#if defined __has_builtin && __has_builtin(__builtin_elementwise_sqrt)
+    return __builtin_elementwise_sqrt(v);
+#else
+    for (unsigned i = 0; i < sizeof v / sizeof v[0]; i++) v[i] = sizeof v[0] == 4 ? __builtin_sqrtf(v[i]) : __builtin_sqrt(v[i]);
+    return v;
+#endif
+}
+void roots() {
+    hash = 0;
+    show(root(Vec<float, 16>{2.0f * one, 0.25f, 1e-40f, 1e38f})); show(root(Vec<double, 16>{2.0 * one, 1e300}));
+    show(root(Vec<float, 32>{1, 2, 3, 4, 5, 6, 7.0f * one, -0.0f})); show(root(Vec<double, 32>{1, 2, 3, 4.5 * one})); show(root(Vec<float, 8>{3.0f * one, 9}));
+    Vec<double, 16> bad = root(Vec<double, 16>{-1.0 * one, 4});
+    std::printf("roots: %016llx %d %g\n", hash, bad[0] != bad[0], bad[1]);
+}
+
+// copies: of variables that have an address, in arrays, and within other types
+template <class V, int N> struct Box { char c; V v[N]; short s; };
+template <class V> union Either { V v; int i[sizeof(V) / 4]; };
+template <class B> __attribute__((noinline)) void copy(B *to, const B *from) { *to = *from; }
+template <class B> __attribute__((noinline)) B chosen(const B *b, int n, bool odd) {
+    B x = b[0], y = x;
+    for (int i = 1; i < n; i++) if (i % 2) y = b[i]; else x = b[i];
+    return odd ? y : x;
+}
+template <class V> __attribute__((noinline)) int element(const V *p, int i) {
+    V a[4];
+    for (int k = 0; k < 4; k++) a[k] = p[k];
+    V b = a[i], c = b;
+    c[1] = 50;
+    a[i & 1] = c;
+    Either<V> e = {b}, f = e;
+    f.i[2] += one;
+    e = f;
+    auto sum = [=] { return a[i & 1][1] * 100 + b[i] * 10 + (int)e.v[sizeof(V) / 4 - 1]; };
+    auto again = sum;
+    return again();
+}
+template <class V> void copies() {
+    V v[4] = {};
+    for (int i = 0; i < 4; i++) for (unsigned k = 0; k < sizeof(V) / sizeof v[0][0]; k++) v[i][k] = i * 20 + k * one;
+    Box<V, 3> b[3], to;
+    std::memset(b, 0, sizeof b);
+    std::memset(&to, 0, sizeof to);
+    for (int i = 0; i < 3; i++) { b[i].c = (char)i; b[i].s = (short)-i; for (int k = 0; k < 3; k++) b[i].v[k] = v[(i + k) % 4]; }
+    hash = 0;
+    copy(&to, &b[1]); mix(&to.c, 1); mix(to.v, sizeof to.v); mix(&to.s, 2);
+    for (int odd = 0; odd < 2; odd++) { to = chosen(b, 3, odd); mix(&to.c, 1); mix(to.v, sizeof to.v); mix(&to.s, 2); show(chosen(v, 4, odd)); }
+    std::printf("copies: %016llx %d %d\n", hash, element(v, 0), element(v, 3));
+}
+
 int main() {
     sizes<signed char>("signed char"); sizes<unsigned char>("unsigned char"); sizes<short>("short"); sizes<unsigned short>("unsigned short");
     sizes<int>("int"); sizes<unsigned>("unsigned"); sizes<long long>("long long"); sizes<unsigned long long>("unsigned long long");
@@ -200,4 +252,6 @@ int main() {
     many(p, 3);
     parts();
     shuffles();
+    roots();
+    copies<Vec<int, 16>>(); copies<Vec<float, 32>>(); copies<Vec<unsigned short, 16>>(); copies<Vec<int, 8>>();
 }

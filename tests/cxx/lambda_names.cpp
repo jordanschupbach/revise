@@ -42,4 +42,33 @@ int main() {
     int m = 7;
     auto h = [&](int x, int (*y)(int m), decltype(x) z = sizeof(big)) { return y(x) + z + m; };
     std::printf("%d %d %d\n", h(1, [](int m) { return m; }), generic(2), *only + big[0]);
+
+    // Nor are variables of the lambda itself, where they hide the outer ones.
+    auto i = std::make_unique<int>(5), j = std::make_unique<int>(6);
+    int k = 8;
+    const int n = 2;
+    auto own = [=](int x) {
+        int i = x + k;
+        for (int j = 0; j < 3; j++) i += j;
+        for (auto j : v) { i += j.id; }
+        if (std::size_t j = i) i += (int)j;
+        for (int j = 0; j < 2; j++) { const auto i = j; x += i; }
+        return [=](int j) { int k = j; return i + k + x; }(1);
+    };
+    struct Both { std::vector<T> v; int k; };
+    std::printf("%d %d\n", own(1), sizeof own == sizeof(Both));
+
+    // Elsewhere the outer ones are meant.
+    auto outer = [&] {
+        int s = 0;
+        { int k = 1; s += k; }
+        s += k;
+        for (auto v : v) s += v.id;
+        for (int k = 0; k < 2; k++) s += k;
+        int a = k + (k > 3 ? [](int k) { return k; }(2) : 0);
+        int n[n] = {k, a};
+        { int big = 1; s += big; }
+        return s + n[0] + n[1] + *j;
+    };
+    std::printf("%d\n", outer());
 }

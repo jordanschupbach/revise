@@ -121,9 +121,10 @@ static int RCC_genload(RCC_State *S, RCC_Adr a, const RCC_Type *t) {
     return RCC_bin(S, RCC_SAR, ty, v, RCC_iconst(S, RCC_I32, w - a.bf->bitw));
 }
 
-static void RCC_copy(RCC_State *S, RCC_Adr d, RCC_Adr s, int64_t size, int vol) {
+/* fl: RCC_VOL, RCC_WIDE */
+static void RCC_copy(RCC_State *S, RCC_Adr d, RCC_Adr s, int64_t size, int fl) {
     int64_t o = 0;
-    int k;
+    int k, vol = fl & RCC_VOL;
     if (!size) return;
     if (size <= 32 && (!S->opt || vol)) {
         static const uint8_t mt[] = {RCC_U8, RCC_U16, RCC_I32, RCC_I64};
@@ -132,7 +133,8 @@ static void RCC_copy(RCC_State *S, RCC_Adr d, RCC_Adr s, int64_t size, int vol) 
                 RCC_store(S, mt[k], d.v, d.off + o, RCC_load(S, mt[k], s.v, s.off + o, vol), vol);
         return;
     }
-    RCC_op(S, RCC_MCOPY, 0, RCC_adrval(S, d), RCC_adrval(S, s), size);
+    k = RCC_op(S, RCC_MCOPY, 0, RCC_adrval(S, d), RCC_adrval(S, s), size);
+    RCC_I(k)->fl |= fl & RCC_WIDE;
 }
 
 static void RCC_zero(RCC_State *S, int slot, int64_t size) {
@@ -145,7 +147,7 @@ static int RCC_genstore(RCC_State *S, RCC_Adr a, const RCC_Type *t, int v) {
     int mt, ty, x;
     uint64_t mask;
     if (t->kind >= RCC_ARRAY) {
-        RCC_copy(S, a, RCC_adr(v, 0), RCC_EXT_COPYSIZE(S, t), a.vol);
+        RCC_copy(S, a, RCC_adr(v, 0), RCC_EXT_COPYSIZE(S, t), a.vol | RCC_EXT_WIDE(S, t));
         return v;
     }
     mt = RCC_memty(S, t);
@@ -270,7 +272,7 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
             int64_t sz = RCC_sizeof(S, g[i].ty);
             int c = RCC_newslot(S, RCC_ALIGN(sz, (int64_t)16), 16);
             if (mt) RCC_store(S, mt, RCC_slotaddr(S, c), 0, g[i].v, 0);
-            else RCC_copy(S, RCC_adr(RCC_slotaddr(S, c), 0), RCC_adr(g[i].v, 0), sz, 0);
+            else RCC_copy(S, RCC_adr(RCC_slotaddr(S, c), 0), RCC_adr(g[i].v, 0), sz, RCC_EXT_WIDE(S, g[i].ty));
             g[i].v = RCC_slotaddr(S, c);
             mt = RCC_I64;
         }
@@ -281,7 +283,7 @@ static int RCC_docall(RCC_State *S, int callee, RCC_Type *ret, int variadic, RCC
                 if (mt < RCC_I32 && S->os != RCC_MACOS) mt = RCC_I32;
                 RCC_store(S, mt, d.v, 0, g[i].v, 0);
             } else {
-                RCC_copy(S, d, RCC_adr(g[i].v, 0), RCC_sizeof(S, g[i].ty), 0);
+                RCC_copy(S, d, RCC_adr(g[i].v, 0), RCC_sizeof(S, g[i].ty), RCC_EXT_WIDE(S, g[i].ty));
             }
         }
     }
@@ -406,7 +408,7 @@ static int RCC_gencall(RCC_State *S, RCC_Node *n) {
         if (RCC_isrec(a->ty) && a->next && a->op != RCC_N_CALL && !a->ty->rec->byref) {
             int64_t sz = RCC_sizeof(S, a->ty);
             int s = RCC_newslot(S, sz, RCC_alignof(S, a->ty));
-            RCC_copy(S, RCC_adr(RCC_slotaddr(S, s), 0), RCC_adr(g[i].v, 0), sz, 0);
+            RCC_copy(S, RCC_adr(RCC_slotaddr(S, s), 0), RCC_adr(g[i].v, 0), sz, RCC_EXT_WIDE(S, a->ty));
             g[i].v = RCC_slotaddr(S, s);
         }
     }

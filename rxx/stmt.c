@@ -1786,10 +1786,34 @@ static int RCC_xcanreach(RCC_State *S, const RCC_Decl *d) {
     return i < l->ncap || S->x->c.thisn != NULL;
 }
 
-/* Captures what the tokens [p, e) mention, except for the parameters. */
-static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *p, RCC_Tok *e) {
+/* If a variable is declared at d, in the body of a lambda that starts at body: the end of where
+   it hides others, which is the block, or the statement whose parentheses it is in. Otherwise,
+   or if the declaration is not as simple as "T x", NULL. */
+static RCC_Tok *RCC_xhides(RCC_Tok *body, RCC_Tok *d) {
+    RCC_Tok *q = d - 1, *open, *e;
+    int next = d[1].k;
+    if (q->k != RCC_T_ID && q->k != RCC_K_auto && q->k != RCC_K_bool && !(q->k >= RCC_K_char && q->k <= RCC_K_unsigned)) return NULL;
+    while (q[-1].k == RCC_T_SCOPE && q[-2].k == RCC_T_ID) q -= 2;
+    if (q[-1].k == RCC_K_const) q--;
+    if (q[-1].k != ';' && q[-1].k != '{' && q[-1].k != '}' && q[-1].k != '(') return NULL;
+    for (open = q - 1; (open->k != '{' && open->k != '(' && open->k != '[') || open + open->len < d; open--) if (open <= body) return NULL;
+    e = open + open->len;
+    if (open->k == '(') {
+        if (next != '=' && next != ':' && next != ',' && next != ')' && next != '{') return NULL;
+        if (next == ':') for (q = d + 1; q < e; q++) if (q->k == RCC_T_ID && q->u.id == d->u.id) return NULL; /* what a loop goes through is outside */
+        for (q = e + 1; q->k != '{' && q->k != ';' && q->k != '=' && q->k != ',' && q->k != ')' && q->k != '}' && q->k != RCC_T_EOF; q++) if (q->k == '(' || q->k == '[') q += q->len;
+        if (q->k == '{') e = q + q->len;
+        else if (q->k == ';') e = q;
+    } else if (open->k != '{' || (next != '=' && next != ';' && next != '{' && next != '(')) return NULL;
+    return e;
+}
+
+/* Captures what the parameters and the body mention, except for the parameters themselves. */
+static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *body) {
     RCC_Decl *d;
-    int i, dots;
+    RCC_Tok *p = pars ? pars : body, *e = body + body->len, *q;
+    struct { const RCC_Sym *y; const RCC_Tok *e; } hid[16]; /* names that stand for something else up to e */
+    int i, dots, nhid = 0;
     for (; p < e; p++) {
         if (p->k == RCC_K_this) {
             if (S->x->c.thisty && l->dflt && RCC_xcanreach(S, NULL)) { for (i = 0; i < l->ncap && !l->cap[i].isthis; i++) {} if (i == l->ncap) RCC_xaddcap(S, l, NULL, NULL, 0, 1, RCC_xptr(S, S->x->c.thisty), NULL, p->loc); }
@@ -1798,7 +1822,10 @@ static void RCC_xautocap(RCC_State *S, RCC_Lam *l, RCC_Tok *pars, RCC_Tok *p, RC
         if (p->k != RCC_T_ID && p->k != RCC_K_operator) continue;
         if (p[-1].k == '.' || p[-1].k == RCC_T_ARROW) continue;
         if (p->k == RCC_T_ID && p[-1].k != RCC_T_SCOPE && (d = RCC_xlocal(S, p->u.id)) != NULL) {
-            if (RCC_xisparm(S, pars, p->u.id)) continue;
+            if (RCC_xisparm(S, pars, p->u.id) || RCC_xhascap(l, d)) continue;
+            for (i = 0; i < nhid && !(hid[i].y == p->u.id && p < hid[i].e); i++) {}
+            if (i < nhid) continue;
+            if (p > body && nhid < 16 && (q = RCC_xhides(body, p)) != NULL) { hid[nhid].y = p->u.id; hid[nhid++].e = q; continue; }
             dots = d->kind == RCC_D_PACK;
             for (i = 0; i < (dots ? d->nelem : 1); i++) {
                 RCC_Decl *v = dots ? d->elems[i] : d;
@@ -2004,7 +2031,7 @@ static RCC_Node *RCC_xlambda(RCC_State *S) {
         }
     }
     if (first) {
-        if (l->dflt) RCC_xautocap(S, l, pars, pars ? pars : body, body + body->len);
+        if (l->dflt) RCC_xautocap(S, l, pars, body);
         c->ty->rec->align = 0;
         RCC_xfinish(S, c);
         c->d->building = 0;

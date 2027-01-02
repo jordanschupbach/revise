@@ -181,7 +181,7 @@ static RCC_Node *RCC_xvecbits(RCC_State *S, RCC_Node *n, RCC_Type *t) {
     return RCC_node(S, RCC_N_CAST, t->uq, RCC_xderef(S, RCC_xaddr(S, n, RCC_xptr(S, t->uq)), t->uq, 1), NULL);
 }
 
-/* __builtin_shufflevector(a, b, i...), __builtin_convertvector(a, T), and what x86 has to gather sign bits.
+/* __builtin_shufflevector(a, b, i...), __builtin_convertvector(a, T), __builtin_elementwise_sqrt(a), and what x86 has to gather sign bits.
    NULL if n is none of them; the current token is the '('. */
 static RCC_Node *RCC_xvecbuiltin(RCC_State *S, const char *n, uint32_t loc) {
     static const char *const ops[] = {"ia32_andnps", "ia32_andnpd", "ia32_pandn128", "ia32_packsswb128", "ia32_psrldqi128", "ia32_pslldqi128"};
@@ -203,6 +203,18 @@ static RCC_Node *RCC_xvecbuiltin(RCC_State *S, const char *n, uint32_t loc) {
         s[0] = RCC_xvecslot(S, a->ty);
         for (i = 0; i < RCC_XVN(t); i++) RCC_xvecadd(S, &g, t, i, RCC_xvecelt(S, a->ty->uq, s[0], i));
         return RCC_xveclet(S, a, s[0], RCC_xsimd(S, RCC_xvecagg(S, l, t), RCC_SIMD_CVT, RCC_slotnode(S, a->ty->uq, s[0]), NULL, NULL));
+    }
+    if (!strcmp(n, "elementwise_sqrt")) { /* of a vector or a number */
+        RCC_expect(S, '(');
+        a = RCC_xassign(S);
+        RCC_expect(S, ')');
+        if (RCC_xisdep(a)) return RCC_xdepnode(S);
+        t = a->ty->uq;
+        if (!RCC_isflo(RCC_xisvec(t) ? t->base : t)) RCC_error(S, loc, "invalid argument of __builtin_elementwise_sqrt");
+        if (!RCC_xisvec(t)) return RCC_xbn(S, RCC_B_sqrt, RCC_xprval(S, a, t), t);
+        s[0] = RCC_xvecslot(S, t);
+        for (i = 0; i < RCC_XVN(t); i++) RCC_xvecadd(S, &g, t, i, RCC_xbn(S, RCC_B_sqrt, RCC_xprval(S, RCC_xvecelt(S, t, s[0], i), t->base), t->base));
+        return RCC_xveclet(S, a, s[0], RCC_xsimd(S, RCC_xvecagg(S, l, t), RCC_SIMD_SQRT, RCC_slotnode(S, t, s[0]), NULL, NULL));
     }
     if (!strcmp(n, "shufflevector")) {
         int64_t *at;
@@ -297,6 +309,17 @@ static RCC_Node *RCC_xvecbuiltin(RCC_State *S, const char *n, uint32_t loc) {
 }
 
 /* ---- vector instructions ---- */
+
+/* Is there a vector of at least 16 bytes in a t? */
+static int RCC_xwide(RCC_State *S, const RCC_Type *t) {
+    const RCC_Field *f;
+    if (!S->x || S->x->fn.ev || t->ref) return 0;
+    while (t->kind == RCC_ARRAY && t->xk != RCC_XK_VEC) t = t->base;
+    if (!t->rec || RCC_alignof(S, t) < 16) return 0;
+    if (t->xk == RCC_XK_VEC) return 1;
+    for (f = t->rec->fields; f; f = f->next) if (RCC_xwide(S, f->ty)) return 1;
+    return 0;
+}
 
 /* The register type of a vector that is passed in a register for floating-point numbers, or 0. */
 static int RCC_xvecty(RCC_State *S, const RCC_Type *t) {
@@ -519,6 +542,7 @@ static int RCC_xgenvec(RCC_State *S, RCC_Node *n, RCC_Adr d) {
             v = RCC_xvlogic(S, RCC_V_ANDN, x, y);
             v = RCC_xvlogic(S, RCC_V_OR, RCC_xvlogic(S, RCC_V_AND, x, RCC_xvecpart(S, o->c, off, step)), v);
             break;
+        case RCC_SIMD_SQRT: v = RCC_xv(S, RCC_V_SQRT, mt, x, 0); break;
         case RCC_SIMD_CVT: v = RCC_xlanety(S, t) == mt ? x : RCC_xv(S, RCC_V_CVT, mt, x, 0); break;
         case RCC_SIMD_PACK: v = RCC_xv(S, RCC_V_PACK, mt, x, y); break;
         case RCC_SIMD_BSHL: case RCC_SIMD_BSHR: v = RCC_vecop(S, k == RCC_SIMD_BSHL ? RCC_V_BSHL : RCC_V_BSHR, RCC_I64, RCC_V128, x, 0, o->b->u.i); break;

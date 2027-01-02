@@ -668,7 +668,7 @@ static int RCC_x64vop(int k, int mt) {
         {0x74, 0x75, 0x76, 0, 0xc2, 0xc2}, {0x64, 0x65, 0x66, 0, 0xc2, 0xc2}, {0, 0, 0, 0, 0xc2, 0xc2}, {0, 0, 0, 0xf4}, /* EQ, GT, GE, MULU */
         {0, 0xf1, 0xf2, 0xf3}, {0, 0xd1, 0xd2, 0xd3}, {0, 0xe1, 0xe2}, {0, 0, 0, 0x73}, {0, 0, 0, 0x73}, /* SHL to BSHR */
         {0x6e, 0x6e, 0x6e, 0x6e, 0x6e, 0x6e}, {0, 0, 0, 0, 0x70, 0x70}, {0, 0, 0, 0, 0, 0x6c}, {0, 0, 0x70}, {0, 0, 0xc6}, /* SPLAT to SHUF2 */
-        {0, 0x63}, {0, 0, 0x5b, 0, 0x5b}, {0xd7, 0, 0, 0, 0x50, 0x50}}; /* PACK, CVT, MASK */
+        {0, 0x63}, {0, 0, 0x5b, 0, 0x5b}, {0, 0, 0, 0, 0x51, 0x51}, {0xd7, 0, 0, 0, 0x50, 0x50}}; /* PACK to MASK */
     return ops[k][mt >= RCC_F32 ? mt - 4 : mt / 2];
 }
 
@@ -706,8 +706,8 @@ static void RCC_x64vec(RCC_State *S, int v) {
         RCC_x64to(S, x, d);
         RCC_xrr(S, n ? 0x660f6c : 0xf20f10, 0, d, RCC_src(S, y, RCC_X1), 0);
         break;
-    case RCC_V_SHUF: case RCC_V_CVT:
-        if (mt == RCC_F32) op = 0xf30f5b; /* truncates */
+    case RCC_V_SHUF: case RCC_V_CVT: case RCC_V_SQRT:
+        if (k == RCC_V_CVT && mt == RCC_F32) op = 0xf30f5b; /* truncates */
         RCC_x64vop1(S, op, d, x, RCC_X0, k == RCC_V_SHUF ? n : -1);
         break;
     case RCC_V_BSHL: case RCC_V_BSHR:

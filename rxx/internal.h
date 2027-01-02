@@ -84,6 +84,7 @@ struct RCC_Clean; struct RCC_CRel; struct RCC_Soft; struct RCC_Spec; struct RCC_
 #define RCC_EXT_BIN(S, n, op, ty, a, b) ((S)->x && (S)->x->fn.ev ? RCC_xcheckedbin(S, n, op, ty, a, b) : RCC_bin(S, op, ty, a, b))
 #define RCC_EXT_VECTORS 1
 #define RCC_EXT_VECTY(S, t) ((t)->xk == RCC_XK_VEC ? RCC_xvecty(S, t) : 0)
+#define RCC_EXT_WIDE(S, t) (RCC_xwide(S, t) ? RCC_WIDE : 0)
 #define RCC_EXT_HEADER(S, dir, name, len) ((dir) >= (S)->cxxinc[0] ? RCC_xheader(S, name, len) : NULL)
 #define RCC_EXT_NOFOLD(S, op, t, x, y) ((S)->x && RCC_xoverflows(S, op, t, x, y))
 #define RCC_EXT_ADDR(S, n, a) RCC_xgenaddr(S, n, a)
@@ -373,7 +374,7 @@ enum {
     RCC_N_XSIMD              /* in a of a XAGG: operator u.i, or RCC_SIMD_*, on the vectors a, b and c; on its own: the scalar b, from the vector a */
 };
 
-enum { RCC_SIMD_COND = 1000, RCC_SIMD_CVT, RCC_SIMD_SHUF, RCC_SIMD_PACK, RCC_SIMD_BSHL, RCC_SIMD_BSHR };
+enum { RCC_SIMD_COND = 1000, RCC_SIMD_SQRT, RCC_SIMD_CVT, RCC_SIMD_SHUF, RCC_SIMD_PACK, RCC_SIMD_BSHL, RCC_SIMD_BSHR };
 
 typedef struct {             /* a declarator */
     RCC_Id id;               /* its name; id.y is NULL if it has none */
@@ -649,6 +650,7 @@ static void RCC_xlibs(RCC_State *S);
 static void RCC_xtags(RCC_State *S, RCC_Decl *a);
 static void RCC_xvecsize(RCC_State *S, RCC_Decl *a);
 static int RCC_xvecty(RCC_State *S, const RCC_Type *t);
+static int RCC_xwide(RCC_State *S, const RCC_Type *t);
 static void RCC_xfree(RCC_State *S);
 static void RCC_xunit(RCC_State *S);
 static void RCC_xsourcefile(RCC_State *S, const char *path);

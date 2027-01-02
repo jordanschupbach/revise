@@ -226,7 +226,7 @@ static void RCC_xinitbase(RCC_State *S, RCC_Node *n, RCC_Cls *b, int64_t off) {
     else if (n->op == RCC_N_CAST || b->nvsize != RCC_sizeof(S, b->ty)) { /* a copy; the tail may hold something else */
         RCC_Adr a = RCC_genaddr(S, n->op == RCC_N_CAST ? n->a : RCC_xtemp(S, n));
         v = RCC_addk(S, RCC_load(S, RCC_I64, RCC_slotaddr(S, S->x->fn.thisd->slot), 0, 0), off);
-        if (!b->empty && S->cur) RCC_copy(S, RCC_adr(v, 0), a, b->nvsize, 0);
+        if (!b->empty && S->cur) RCC_copy(S, RCC_adr(v, 0), a, b->nvsize, RCC_EXT_WIDE(S, b->ty));
     } else RCC_xgeninto(S, n, RCC_adr(v, 0));
     RCC_xpopclean(S, m);
 }
@@ -486,13 +486,13 @@ static void RCC_xsynthassign(RCC_State *S, RCC_Decl *d) {
     RCC_Field *f;
     int i;
     if (c->isunion || (d->ck == 10 ? !c->ntcasg : !c->ntmasg)) {
-        if (!c->empty) RCC_copy(S, RCC_genaddr(S, RCC_xself(S, c)), RCC_genaddr(S, src), c->nvsize, 0);
+        if (!c->empty) RCC_copy(S, RCC_genaddr(S, RCC_xself(S, c)), RCC_genaddr(S, src), c->nvsize, RCC_EXT_WIDE(S, c->ty));
     } else {
         for (i = 0; i < c->nbase; i++) {
             RCC_Cls *b = RCC_xclsof(c->base[i].ty);
             l = RCC_xbaselv(S, RCC_xself(S, c), b->ty, d->loc);
             r = RCC_xbaselv(S, src, RCC_xqual(S, b->ty, RCC_xcv(src->ty)), d->loc);
-            if (!(d->ck == 10 ? b->ntcasg : b->ntmasg)) { if (!b->empty) RCC_copy(S, RCC_genaddr(S, l), RCC_genaddr(S, r), b->nvsize, 0); }
+            if (!(d->ck == 10 ? b->ntcasg : b->ntmasg)) { if (!b->empty) RCC_copy(S, RCC_genaddr(S, l), RCC_genaddr(S, r), b->nvsize, RCC_EXT_WIDE(S, b->ty)); }
             else RCC_xfullexpr(S, RCC_xassignto(S, l, r, d->loc));
         }
         for (f = c->ty->rec->fields; f; f = f->next) {
@@ -539,7 +539,7 @@ static void RCC_xassignarray(RCC_State *S, RCC_Node *l, RCC_Node *r, int move, u
     int64_t i, n = l->ty->len;
     RCC_Type *b = l->ty;
     while (b->kind == RCC_ARRAY) b = b->base;
-    if (!RCC_xisclass(b) || !(move ? RCC_xclsof(b)->ntmasg : RCC_xclsof(b)->ntcasg)) { RCC_copy(S, RCC_genaddr(S, l), RCC_genaddr(S, r), RCC_sizeof(S, l->ty), 0); return; }
+    if (!RCC_xisclass(b) || !(move ? RCC_xclsof(b)->ntmasg : RCC_xclsof(b)->ntcasg)) { RCC_copy(S, RCC_genaddr(S, l), RCC_genaddr(S, r), RCC_sizeof(S, l->ty), RCC_EXT_WIDE(S, l->ty)); return; }
     for (i = 0; i < n; i++) {
         RCC_Node *a = RCC_xsubscript(S, l, RCC_num(S, S->t_size, i), loc), *c = RCC_xsubscript(S, r, RCC_num(S, S->t_size, i), loc);
         c = RCC_xderef(S, RCC_xaddr(S, c, NULL), c->ty, move ? 2 : 1);
@@ -719,7 +719,7 @@ static RCC_Func *RCC_xcompile1(RCC_State *S, RCC_Decl *d, struct RCC_Co *co, RCC
         if (p->btok && S->tok.k == RCC_K_try) { RCC_next(S); tr = RCC_xtryin(S); end = RCC_newblk(S); }
         if (d->sp == RCC_SP_CTOR) {
             if (!p->btok) { S->tok.k = 0; S->tok.loc = d->loc; }
-            if (!p->btok && d->ck >= 10 && (d->ck == 10 ? !c->ntcopy : !c->ntmove)) { if (!c->empty) RCC_copy(S, RCC_genaddr(S, RCC_xself(S, c)), RCC_genaddr(S, RCC_xsource(S, d)), c->nvsize, 0); }
+            if (!p->btok && d->ck >= 10 && (d->ck == 10 ? !c->ntcopy : !c->ntmove)) { if (!c->empty) RCC_copy(S, RCC_genaddr(S, RCC_xself(S, c)), RCC_genaddr(S, RCC_xsource(S, d)), c->nvsize, RCC_EXT_WIDE(S, c->ty)); }
             else if (!p->btok && d->ck >= 10 && c->isunion) RCC_copy(S, RCC_genaddr(S, RCC_xself(S, c)), RCC_genaddr(S, RCC_xsource(S, d)), RCC_sizeof(S, c->ty), 0);
             else RCC_xctorstart(S, d, !p->btok && d->ck >= 10 && !d->inherit ? RCC_xsource(S, d) : NULL);
         }

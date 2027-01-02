@@ -38,6 +38,7 @@
 #define RCC_EXT_BIN(S, n, op, ty, a, b) RCC_bin(S, op, ty, a, b)
 #define RCC_EXT_VECTORS 0 /* are there VEC instructions? */
 #define RCC_EXT_VECTY(S, t) 0 /* V128 or F64 for a vector that travels in one register */
+#define RCC_EXT_WIDE(S, t) 0 /* RCC_WIDE if copies of a t should move 16 bytes at a time */
 #define RCC_EXT_NOFOLD(S, op, t, x, y) 0
 #define RCC_EXT_COERCE(S, n, t) RCC_coerce(S, n, t, "argument")
 #define RCC_EXT_FREE(S)
@@ -299,6 +300,7 @@ enum {
     RCC_V_SHUF2,                      /* the same, but the two upper ones come from b */
     RCC_V_PACK,                       /* I16: a, then b, limited to I8 */
     RCC_V_CVT,                        /* I32 to F32, F32 to I32 */
+    RCC_V_SQRT,
     RCC_V_MASK                        /* the sign bits of all lanes, an I32 */
 };
 
@@ -338,7 +340,7 @@ typedef struct {
     int64_t imm;
 } RCC_Ins;
 enum { RCC_VOL = 1, RCC_VARIADIC = 2, RCC_FOLDED = 4, RCC_NORET = 8, RCC_MARK = 16,
-       RCC_TAIL = 2 /* RET: the last result is a function to go to instead */, RCC_KEEP = 32, RCC_CEVAL = 64 /* C++: 1 when evaluated by the compiler */ };
+       RCC_TAIL = 2 /* RET: the last result is a function to go to instead */, RCC_WIDE = 2 /* MCOPY: there are vectors in it */, RCC_KEEP = 32, RCC_CEVAL = 64 /* C++: 1 when evaluated by the compiler */ };
 
 typedef struct { int v; int16_t reg; uint8_t ty, pad; int off; } RCC_Arg;
 

@@ -617,7 +617,7 @@ static RCC_Node *RCC_xtrait(RCC_State *S, RCC_Sym *y, uint32_t loc, int *known) 
 }
 
 static int RCC_xhasbuiltin(const RCC_Sym *y) { /* __has_builtin */
-    static const char *const other[] = {"__builtin_addressof", "__builtin_launder", "__builtin_shufflevector", "__builtin_convertvector", "__builtin_is_constant_evaluated", "__builtin_operator_new", "__builtin_operator_delete",
+    static const char *const other[] = {"__builtin_addressof", "__builtin_launder", "__builtin_shufflevector", "__builtin_convertvector", "__builtin_elementwise_sqrt", "__builtin_is_constant_evaluated", "__builtin_operator_new", "__builtin_operator_delete",
                                         "__builtin_LINE", "__builtin_is_corresponding_member", "__builtin_is_pointer_interconvertible_with_class", "__builtin_FILE", "__builtin_FUNCTION", "__builtin_source_location", "__builtin_coro_done", "__builtin_coro_resume", "__builtin_coro_destroy", "__builtin_coro_promise", "__builtin_bit_cast", "__builtin_current_exception", "__builtin_uncaught_exceptions", "__builtin_eh_ptr_adjust_ref", "__builtin_observable_checkpoint", "__builtin_type_order", "__make_integer_seq", "__type_pack_element", "__builtin_popcountg", "__builtin_clzg", "__builtin_ctzg"};
     size_t i;
     if (RCC_xfindtrait(y) || RCC_find_builtin(y)) return 1;

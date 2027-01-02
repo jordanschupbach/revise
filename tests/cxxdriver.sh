@@ -67,6 +67,12 @@ t "ignore does not report it" test "$(cat out)" = end
 t "quick_enforce" runs 1 x -fcontract-evaluation-semantic=quick_enforce
 t "quick_enforce does not report it" lacks "contract violation"
 t "an unknown semantic" no 'int x;' -std=c++26 -fcontract-evaluation-semantic=maybe
+# vectors are copied whole, not in halves: movups (%rsi), %xmm0; movups %xmm0, (%rdi); ret
+if [ "$(uname -sm)" = "Linux x86_64" ]; then
+    code() { od -An -v -tx1 a.o | tr -d ' \n' | grep -q "$1"; }
+    t "a copy of a vector" ok 'typedef float V __attribute__((vector_size(16))); void f(V *a, const V *b) { *a = *b; }' -O2
+    t "in one piece" code 0f10060f1107c3
+fi
 # an alias for a function that is not there, when the table of symbols is full: an error, not a crash
 grows() {
     local k j s

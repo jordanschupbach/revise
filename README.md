@@ -165,7 +165,8 @@ What nests too deeply is an error. The limit suits a thread with 8 MiB of stack,
   has none is computed one element at a time: division of integers, a different shift for
   each element, conversions between elements of different sizes, and vectors of less than
   8 bytes. Loops are not turned into vector code. Vectors are passed to functions as g++ does
-  (clang++ differs from it for less than 8 and more than 16 bytes). There are no `<immintrin.h>` intrinsics.
+  (clang++ differs from it for less than 8 and more than 16 bytes). There are no `<immintrin.h>` intrinsics, but
+  `__builtin_elementwise_sqrt` takes roots, as in clang++.
 - C++98: `export` in front of templates is ignored, with a warning.
 - Some wrong programs compile: errors in functions that are never used, and some
   wrong uses of `consteval` functions and friends.

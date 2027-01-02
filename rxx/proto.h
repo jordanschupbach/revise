@@ -270,6 +270,7 @@ static RCC_Node *RCC_xcallconv(RCC_State *S, RCC_Node *n, const RCC_Id *id, uint
 static int RCC_xvecok(RCC_State *S);
 static int RCC_xlanety(RCC_State *S, const RCC_Type *t);
 static int RCC_xvecpart(RCC_State *S, RCC_Node *n, int64_t off, int64_t sz);
+static RCC_Node *RCC_xbn(RCC_State *S, int id, RCC_Node *a, RCC_Type *t);
 static int RCC_xgenvec(RCC_State *S, RCC_Node *n, RCC_Adr d);
 static RCC_Node *RCC_xvecbits(RCC_State *S, RCC_Node *n, RCC_Type *t);
 static RCC_Node *RCC_xvecbuiltin(RCC_State *S, const char *n, uint32_t loc);
